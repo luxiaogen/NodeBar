@@ -10,7 +10,25 @@
 
 ## 安装
 
-需要 Apple Silicon Mac、macOS 13 或更高版本，以及 Xcode Command Line Tools。构建脚本使用系统框架和本地临时签名。
+适用于 Apple Silicon Mac（arm64），需要 macOS 13 或更高版本。已经在用 LinkStatus 的用户，请先看[切换与回退指南](./docs/switch-from-linkstatus.md)，避免两个版本同时采样。
+
+### 从 GitHub Releases 安装
+
+1. 在 [NodeBar Releases](https://github.com/luxiaogen/NodeBar/releases) 选择版本，从同一条发布记录的 Assets 下载 `NodeBar-v1.0.0-arm64.zip` 和 `NodeBar-v1.0.0-arm64.zip.sha256`。其他版本请替换文件名中的版本号。若暂时没有发布附件，可按下节从源码构建。
+2. 保留原始 ZIP，将两个文件放在同一目录。以下命令以「下载」文件夹为例。
+
+   ```bash
+   cd ~/Downloads
+   shasum -a 256 -c NodeBar-v1.0.0-arm64.zip.sha256
+   ```
+
+3. 确认显示 `NodeBar-v1.0.0-arm64.zip: OK` 后，再解压 ZIP，将 `NodeBar.app` 拖入「应用程序」并从那里打开。校验失败请停止安装。校验值可以检查文件完整性，无法证明发布者身份。
+
+**首次打开**　当前发布包使用本地临时签名，未经 Apple 公证。如果 macOS 因无法验证开发者而阻止打开，先核对下载来源和校验结果。确认信任此版本后，在尝试打开后的一小时内，进入「系统设置 → 隐私与安全性 → 安全性」，找到 NodeBar 并选择「仍要打开」，按提示确认。若系统提示恶意软件或文件已损坏，请停止安装。无需关闭系统安全保护。详见 [Apple 的说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。
+
+### 从源码构建
+
+需要 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
 ```bash
 ./build.sh
@@ -31,7 +49,7 @@ open build/NodeBar.app
 
 在 NodeBar 的设置文件尚不存在时，程序优先复制旧目录中的 `设置.txt`，也支持读取更早的 `gpu-hosts.json`。首次启动图形界面时会迁移已有显示选项、自动探测开关和固定节点，跳过旧诊断记录。旧应用、旧设置和旧登录项均保留。
 
-**两个版本同时运行时会各自采样。** 如需并行验收，可在 NodeBar 菜单取消「启用 GPU 后台监控」。确认切换后，再手动管理两个应用的开机启动项。
+切换时先退出旧版，再启动新版。详细步骤见[关闭旧自启、验证新版和回退](./docs/switch-from-linkstatus.md)。
 
 ## 菜单栏与通知
 
@@ -97,10 +115,23 @@ SSH 目标 = gpu-example
 ## 开发与验证
 
 ```bash
+./scripts/check_sensitive.sh
 ./Tests/run.sh
 ./build.sh
 build/NodeBar.app/Contents/MacOS/NodeBar --title-preview
 ```
+
+每次 push 和 pull request 都会触发 [macOS CI](./.github/workflows/ci.yml)。基础扫描检查 Git 暂存快照中常见的配置文件、密钥、个人目录和节点地址。发布前仍需人工复核截图和其他二进制资源。
+
+### 生成 Release 附件
+
+```bash
+./scripts/package_release.sh v1.0.0
+```
+
+脚本会重新构建应用、检查签名和 arm64 架构，并输出 `dist/NodeBar-v1.0.0-arm64.zip` 和同名的 `.zip.sha256` 文件。版本取自应用的 `CFBundleShortVersionString`，省略参数时自动使用该版本，传入的版本与应用不一致时会报错。脚本仅生成本地文件，不安装应用、不打标签、不上传。
+
+### 离线测试与本机诊断
 
 测试使用临时用户目录、模拟 SSH 和 Tailscale 命令，覆盖配置迁移、单卡和多卡判定、通知、采样暂停和链路历史。无需访问真实服务器。
 

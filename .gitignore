@@ -5,6 +5,7 @@
 
 # Builds and Xcode
 /build/
+/dist/
 /.build/
 DerivedData/
 *.dSYM

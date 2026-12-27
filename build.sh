@@ -65,7 +65,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 PLIST
 
 echo "==> 临时签名"
-codesign --force --sign - "$APP_DIR" >/dev/null 2>&1 || echo "   (签名跳过，不影响本地运行)"
+codesign --force --sign - "$APP_DIR"
 
 echo "==> 完成：$APP_DIR"
 echo "    运行：open \"$APP_DIR\""
