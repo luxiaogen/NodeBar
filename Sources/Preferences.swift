@@ -32,6 +32,12 @@ final class PreferencesModel: ObservableObject {
     /// 保存前的校验结果；有问题时禁止保存，避免写出一份读回来会被丢弃的配置。
     var validationErrors: [String] {
         var errors: [String] = []
+        let directory = (draft.archiveDirectory as NSString).expandingTildeInPath
+        if draft.archiveDirectory.contains(where: { $0.isNewline }) {
+            errors.append("归档目录不能包含换行符")
+        } else if draft.archiveEnabled && !directory.hasPrefix("/") {
+            errors.append("请选择实验归档目录")
+        }
         var seen = Set<String>()
         for host in draft.configuredHosts {
             let name = host.label.trimmingCharacters(in: .whitespaces)
@@ -187,7 +193,7 @@ struct PreferencesView: View {
                     .tabItem { Label("链路与采样", systemImage: "point.3.connected.trianglepath.dotted") }
                     .tag(PreferencesTab.link)
                 NotifyPane(settings: $model.draft)
-                    .tabItem { Label("通知", systemImage: "bell") }
+                    .tabItem { Label("通知与归档", systemImage: "bell") }
                     .tag(PreferencesTab.notify)
                 PathsPane(settings: $model.draft)
                     .tabItem { Label("程序位置", systemImage: "folder") }
@@ -413,7 +419,7 @@ private struct LinkPane: View {
                 Toggle(isOn: $settings.gpuKeepAlive) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("保持连接（推荐）")
-                        Text("每台机器只保持一条 ssh，远端 nvidia-smi 按间隔自己输出，服务器几乎零开销。关掉则每次采样都重新握手、启动登录 shell。")
+                        Text("每台机器复用一条 SSH 连接采集 GPU 和进程信息。关闭后每次采样都要重新连接。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -463,6 +469,17 @@ private struct NotifyPane: View {
                 toggle("机器离线 / 恢复", "连续两轮连不上才提醒，一次网络抖动不会打扰你", $settings.notifyHostOffline)
                 toggle("链路从直连掉到中转", "正在使用的连接改走中转时提醒（中转通常更卡）", $settings.notifyRelay)
             }
+
+            Section {
+                Toggle("实验结束自动归档", isOn: $settings.archiveEnabled)
+                if settings.archiveEnabled {
+                    PathRow(title: "归档目录", path: $settings.archiveDirectory, chooseDirectory: true)
+                }
+            } header: { Text("实验记录") } footer: {
+                Text("连续三帧空闲后生成 Markdown 笔记，包含主机显示名和进程短名。可选择 Obsidian 文件夹，关闭通知仍会归档。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section {
                 HStack {
                     Button("发送一条测试通知") {

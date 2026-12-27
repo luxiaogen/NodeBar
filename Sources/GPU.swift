@@ -84,11 +84,13 @@ struct GPUHostStatus {
     var host: GPUHost
     var load: GPULoad = .unknown
     var cards: [GPUCard] = []
+    var processes: [GPUProcess] = []
     var detail: String = ""
     var updatedAt: Date?
     /// 本轮实验的开始时间：进入「运行中」时记下，确认「空闲」时清空。
     /// 「待定」与短暂离线不清空——它们不代表实验结束。
-    var busySince: Date?
+    var experiment: GPUExperiment?
+    var busySince: Date? { experiment?.startedAt }
 
     /// 多卡取峰值作为该机器的负载代表。
     var peakUtil: Double? { cards.map { $0.util }.max() }
@@ -127,15 +129,59 @@ enum RingMetric: String {
 // MARK: - 探测
 
 enum GPUProbeResult {
-    case ok([GPUCard], newWindow: Bool = false)
+    case ok([GPUCard], processes: [GPUProcess] = [], newWindow: Bool = false)
     /// SSH 层就不可达。附带原因，不要把 ssh 的真实报错丢掉。
     case offline(String)
     case failure(String)
 }
 
 enum GPUProbe {
-    static let queryArguments =
-        "--query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits"
+    // 在远端只提取短名和时长。完整命令行（可能含凭据）不经过 SSH 返回。
+    // ps 不可用时保留 nvidia-smi 的程序名。PID 仅允许十进制数字。
+    private static let processQuery = #"""
+    "$1" --query-compute-apps=pid,used_gpu_memory,process_name --format=csv,noheader,nounits |
+    awk -F ' *, *' '
+    function shortname(path) { sub(/^.*\//, "", path); return path }
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $2 > 0 {
+        pid = $1
+        if (!(pid in name)) {
+            name[pid] = shortname($3)
+            age[pid] = "-"
+            cmd = "ps -ww -p " pid " -o etimes=,args="
+            if ((cmd | getline line) > 0) {
+                n = split(line, arg, " ")
+                if (arg[1] ~ /^[0-9]+$/) age[pid] = arg[1]
+                if (shortname(arg[2]) ~ /^python[0-9.]*$/) {
+                    i = 3
+                    while (i <= n && arg[i] ~ /^-[uOBEsS]+$/) i++
+                    if (arg[i] == "-m" && arg[i+1] ~ /^[a-zA-Z0-9_.]+$/) name[pid] = arg[i+1]
+                    else if (arg[i] !~ /^-/ && arg[i] ~ /\.py$/) name[pid] = shortname(arg[i])
+                }
+            }
+            close(cmd)
+        }
+        if (name[pid] ~ /^[[:alnum:]_.+-]+$/) print pid, $2, age[pid], name[pid]
+    }'
+    """#
+
+    static func sampleCommand(host: GPUHost) -> String {
+        let path = host.nvidiaSmiCommand
+        let smi = path.hasPrefix("~/")
+            ? "\"$HOME\"/" + Format.shellQuote(String(path.dropFirst(2))) : Format.shellQuote(path)
+        return """
+        \(smi) --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits || exit $?
+        echo '@processes'
+        timeout -k 1 1 sh -c \(Format.shellQuote(processQuery)) sh \(smi) 2>/dev/null || :
+        """
+    }
+
+    static func sample(_ text: String, newWindow: Bool = false) -> GPUProbeResult {
+        let parts = text.components(separatedBy: "\n@processes")
+        let cards = parse(parts[0])
+        guard !cards.isEmpty else { return .failure("nvidia-smi 未返回可用数据") }
+        let processes = parts.count == 2 ? GPUProcess.parse(parts[1]) : []
+        return .ok(cards, processes: processes, newWindow: newWindow)
+    }
 
     /// 探测一台机器。连接层失败时**重试一次**再判定离线。
     ///
@@ -147,7 +193,9 @@ enum GPUProbe {
         guard case .offline = first else { return first }
         Thread.sleep(forTimeInterval: 2)
         let retry = attempt(host: host, settings: settings, batch: batch)
-        if case .ok(let cards, _) = retry { return .ok(cards, newWindow: true) }
+        if case .ok(let cards, let processes, _) = retry {
+            return .ok(cards, processes: processes, newWindow: true)
+        }
         return retry
     }
 
@@ -159,10 +207,16 @@ enum GPUProbe {
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=accept-new",
             "-o", "ConnectTimeout=\(connectTimeout)",
-            host.ssh, "\(host.nvidiaSmiCommand) \(queryArguments)",
+            host.ssh, "exec sh -c " + Format.shellQuote(sampleCommand(host: host)),
         ], timeout: timeout, batch: batch)
 
-        if result.timedOut { return .offline("连接超时（\(Int(timeout))s）") }
+        if result.timedOut {
+            // 主查询已完整返回时，附加查询超时不能让主机变成离线。
+            if let marker = result.out.range(of: "\n@processes") {
+                return sample(String(result.out[..<marker.lowerBound]))
+            }
+            return .offline("连接超时（\(Int(timeout))s）")
+        }
 
         // ssh 自身失败时，真正有用的信息是 stderr 的最后一行（如无法解析主机名）。
         let lastErrorLine = result.err
@@ -177,8 +231,7 @@ enum GPUProbe {
             return .failure(lastErrorLine.isEmpty ? "ssh 退出码 \(result.status)" : lastErrorLine)
         }
 
-        let cards = parse(result.out)
-        return cards.isEmpty ? .failure("nvidia-smi 未返回可用数据") : .ok(cards)
+        return sample(result.out)
     }
 
     /// 解析 `index, name, utilization.gpu, memory.used, memory.total`。
@@ -257,12 +310,8 @@ struct GPULoadJudge {
 
 // MARK: - 常驻采样连接
 
-/// 一台机器一条常驻 ssh 连接，远端跑 `nvidia-smi … -l <间隔>` 持续输出。
-///
-/// 为什么不再每次新建连接：每次采样的服务器开销里，`nvidia-smi` 本身只占约 20–40ms，
-/// 大头是 **ssh 握手 + 登录 shell 初始化**。
-/// 常驻后这些开销只在建连时付一次，此后每次采样只是一个早已初始化好的 nvidia-smi
-/// 醒来查询一次 NVML，服务器侧几乎为零。远端命令用 `exec`，shell 不会常驻。
+/// 每台机器一条常驻 SSH 连接。远端每轮输出卡和进程两个区段，以 @end 标记完整帧。
+/// 进程查询可能晚于卡数据，不能再用输出间隔判断一轮是否结束。
 ///
 /// 资源纪律（与 `Shell.run` 同样严格）：读取在本对象自己的专用线程上用 `poll` 完成，
 /// 描述符与子进程由 `defer` 兜底收尾，不把释放交给「何时被调度」不确定的队列。
@@ -332,17 +381,23 @@ final class GPUStream {
         }
     }
 
-    /// 远端命令。用 `exec sh -c` 统一成 POSIX sh，兼容不同登录 shell。
-    ///
-    /// 必须让远端在「本地连接没了」时自己退出：Tailscale SSH 在客户端断开后不会结束远端进程，
-    /// 实测会留下孤儿 nvidia-smi。做法是后台跑 nvidia-smi，另起一个读 stdin 的哨兵：
-    /// - stdin 读到 EOF（本地关闭或进程死亡）→ 哨兵杀掉 nvidia-smi；
-    /// - nvidia-smi 自己退出 → `wait` 返回，顺手杀掉哨兵，sh 退出，本地读到 EOF。
-    /// 异步命令的 stdin 会被 sh 重定向到 /dev/null，所以先把真正的 stdin 复制到 fd 3。
+    /// Tailscale SSH 断开后远端命令可能继续运行。用 stdin EOF 通知采样循环退出。
     static func remoteCommand(host: GPUHost, interval: Int) -> String {
-        let smi = "\(host.nvidiaSmiCommand) \(GPUProbe.queryArguments) -l \(interval)"
-        let script = "exec 3<&0; \(smi) </dev/null & P=$!; { read _ <&3; kill $P; } </dev/null & R=$!; "
-            + "wait $P; S=$?; kill $R 2>/dev/null; exit $S"
+        let script = """
+        exec 3<&0
+        (
+            trap 'exit 0' TERM
+            trap 'kill "$timer" 2>/dev/null || :' EXIT
+            while :; do
+                sleep \(interval) & timer=$!
+                \(GPUProbe.sampleCommand(host: host))
+                echo '@end'
+                wait "$timer"
+            done
+        ) </dev/null 3<&- & P=$!
+        { read _ <&3; kill "$P" 2>/dev/null; } </dev/null & R=$!
+        wait "$P"; S=$?; kill "$R" 2>/dev/null; exit "$S"
+        """
         return "exec sh -c " + Format.shellQuote(script)
     }
 
@@ -415,19 +470,6 @@ final class GPUStream {
         let firstDeadline = settings.sshTimeout + 5
         let stallLimit = Double(interval) * 2 + settings.sshTimeout + 5
 
-        func flush() {
-            guard !batch.isEmpty else { return }
-            let lines = batch
-            batch.removeAll()
-            let cards = GPUProbe.parse(lines.joined(separator: "\n"))
-            if cards.isEmpty {
-                emit(.failure(lines.first ?? "nvidia-smi 未返回可用数据"))
-            } else {
-                emit(.ok(cards, newWindow: !hadData))
-                hadData = true
-            }
-        }
-
         while !pending.isEmpty, !isStopped {
             var set = pending.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
             let ready = poll(&set, nfds_t(set.count), 300)
@@ -436,8 +478,6 @@ final class GPUStream {
                 break
             }
             if ready == 0 {
-                // 一轮输出在几毫秒内写完，静默 300ms 即视为这一轮结束。
-                flush()
                 if !hadData, Date().timeIntervalSince(started) > firstDeadline {
                     return Outcome(hadData: false, result: .offline("连接超时（\(Int(firstDeadline))s）"))
                 }
@@ -465,12 +505,14 @@ final class GPUStream {
                     lineBuffer.removeSubrange(lineBuffer.startIndex...newline)
                     let line = String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespaces)
                     guard !line.isEmpty else { continue }
-                    // 同一编号再次出现 = 新一轮开始。
-                    let index = line.split(separator: ",").first.map(String.init)
-                    if let index, batch.contains(where: { $0.split(separator: ",").first.map(String.init) == index }) {
-                        flush()
+                    if line == "@end" {
+                        let result = GPUProbe.sample(batch.joined(separator: "\n"), newWindow: !hadData)
+                        batch.removeAll()
+                        emit(result)
+                        if case .ok = result { hadData = true }
+                    } else {
+                        batch.append(line)
                     }
-                    batch.append(line)
                 }
             }
         }
@@ -478,8 +520,6 @@ final class GPUStream {
             return Outcome(hadData: hadData, result: .offline("连接无响应"))
         }
         let status = process.isRunning ? -9 : process.terminationStatus
-        // 异常退出时最后一批数据可能被截断，不能用来确认空闲。
-        if status == 0 && lineBuffer.isEmpty { flush() }
         let lastError = String(decoding: errBuffer, as: UTF8.self)
             .split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -755,17 +795,21 @@ final class GPUWatcher {
             let previous = old?.load ?? .unknown
             var judge = judges[host.ssh] ?? GPULoadJudge()
             var status = GPUHostStatus(host: host)
-            status.busySince = old?.busySince
+            status.experiment = old?.experiment
 
             switch results[host.ssh] ?? .offline("无结果") {
-            case .ok(let cards, let newWindow):
+            case .ok(let cards, let processes, let newWindow):
                 status.cards = cards
                 status.updatedAt = now
                 // 静默重试成功也会中断连续采样，不能把重连前后的空闲帧拼成三帧。
                 let recovering = newWindow && old?.busySince != nil
                 if recovering { judge.reset() }
                 status.load = judge.next(cards: cards, previous: recovering ? .unknown : previous, host: host)
-                if status.load == .failed { status.detail = "GPU 数据不完整或卡号重复" }
+                if status.load == .failed {
+                    status.detail = "GPU 数据不完整或卡号重复"
+                } else {
+                    status.processes = processes
+                }
             case .offline(let reason):
                 status.load = .offline
                 status.detail = reason
@@ -779,17 +823,19 @@ final class GPUWatcher {
                 judge.reset()
             }
 
-            // 运行时长：进入运行中记起点，确认空闲时结算。
-            switch status.load {
-            case .running:
-                if status.busySince == nil { status.busySince = now }
-            case .idle:
-                if let since = status.busySince {
-                    events.append(.experimentFinished(label: host.label, duration: now.timeIntervalSince(since)))
+            // 只在判定器确认空闲时结算一次。断线和不完整帧保留本轮记录，不更新峰值。
+            if status.load == .running && status.experiment == nil {
+                status.experiment = GPUExperiment(startedAt: now)
+            }
+            if status.load == .running || status.load == .unknown {
+                let used = status.memUsed ?? 0
+                status.experiment?.observe(memoryMiB: used, largest: status.processes.first)
+            } else if status.load == .idle, let experiment = status.experiment {
+                events.append(.experimentFinished(label: host.label, duration: now.timeIntervalSince(experiment.startedAt)))
+                if settings.archiveEnabled {
+                    experiment.archive(label: host.label, endedAt: now, directory: settings.archiveDirectory)
                 }
-                status.busySince = nil
-            default:
-                break
+                status.experiment = nil
             }
 
             // 离线通知：连续多轮才算，恢复时再报一次。

@@ -34,6 +34,8 @@ struct AppSettings {
     var sshTimeout: TimeInterval = 10
     /// 每台机器保持一条常驻连接持续采样（服务器开销最低）；关掉则每次采样新建连接。
     var gpuKeepAlive = true
+    var archiveEnabled = false
+    var archiveDirectory = ""
 
     // [通知]
     var notifyExperimentDone = true
@@ -330,16 +332,19 @@ enum Settings {
         [GPU 监控]
         # 关掉会停止所有 GPU 采样和连接，不影响链路监控。
         启用监控 = \(onOff(s.gpuMonitoring))
-        # 多久查一次各机器的 GPU（秒）。远端只执行一次 nvidia-smi，几乎没有开销。
+        # 多久查一次各机器的 GPU（秒）。
         采样间隔 = \(num(s.gpuInterval))
         # 所有机器连续空闲「降频前连续空闲次数」次后，改用这个更长的间隔（秒）；有机器开跑立即恢复。
         空闲采样间隔 = \(num(s.gpuIdleInterval))
         降频前连续空闲次数 = \(s.idleStreakLimit)
         # 单次 ssh 最多等多久（秒）。连不上会自动重试一次，再不行才判为离线。
         SSH 超时 = \(num(s.sshTimeout))
-        # 开：每台机器只保持一条 ssh 连接，远端 nvidia-smi 按间隔自己输出，服务器几乎零开销（推荐）。
+        # 开：每台机器保持一条 ssh 连接，复用连接获取 GPU 和进程信息（推荐）。
         # 关：每次采样都新建一次 ssh 连接（每次都要握手、启动登录 shell，开销大得多）。
         保持连接 = \(onOff(s.gpuKeepAlive))
+        # 确认空闲后在已有目录生成一份 Markdown 笔记，独立于实验结束通知。
+        实验结束自动归档 = \(onOff(s.archiveEnabled))
+        归档目录 = "\(s.archiveDirectory)"
 
         [通知]
         # 机器从「运行中」变为「空闲」时提醒你实验跑完了。
@@ -476,7 +481,9 @@ enum Settings {
             let rawKey = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
             var value = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
             // 行尾注释：只认「空格 + #」，避免误伤值里本身含 # 的情况。
-            if let hash = value.range(of: " #") { value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces) }
+            if !(value.hasPrefix("\"") && value.hasSuffix("\"")), let hash = value.range(of: " #") {
+                value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
             if value.count >= 2, let first = value.first, let last = value.last,
                (first == "\"" && last == "\"") || (first == "'" && last == "'") || (first == "“" && last == "”") {
                 value = String(value.dropFirst().dropLast())
@@ -543,6 +550,8 @@ enum Settings {
                 case "降频前连续空闲次数": number(min: 1, max: 1000) { s.idleStreakLimit = Int($0) }
                 case "ssh超时": number(min: 2, max: 120) { s.sshTimeout = $0 }
                 case "保持连接", "常驻连接": flag { s.gpuKeepAlive = $0 }
+                case "实验结束自动归档": flag { s.archiveEnabled = $0 }
+                case "归档目录": s.archiveDirectory = value
                 default: unknownKey()
                 }
             case .notify:

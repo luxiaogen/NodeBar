@@ -97,6 +97,52 @@ for count in [1, 2, 8] {
 check(GPUProbe.parse("0, A, 1, 10, 100\n1, B, N/A, 10, 100").isEmpty, "reject mixed valid and invalid rows")
 check(GPUProbe.parse("0, A, nan, 1, 100").isEmpty, "reject non-finite values")
 
+let processRows = """
+42 3072 3723 train.py
+72 1024 - python3
+42 4096 3723 train.py
+bad row
+7 0 1 zero
+99 N/A 7 gone
+11 900 4 /private/path.py --token=secret
+"""
+let active = GPUProcess.parse(processRows)
+check(active.count == 2 && active[0].name == "train.py" && active[0].memoryMiB == 7168,
+      "merge same PID across GPUs, ignore invalid and zero memory")
+check(active[0].menuLine == "train.py · 7.0 GB · 01:02:03" && active[1].elapsed == nil,
+      "compact process row and optional runtime")
+check(!AppSettings().archiveEnabled && AppSettings().archiveDirectory.isEmpty, "no archive by default")
+let vault = home + "/Research #1"
+try fm.createDirectory(atPath: vault, withIntermediateDirectories: false)
+func notes() -> [String] {
+    (try! fm.contentsOfDirectory(atPath: vault)).filter { $0.hasSuffix(".md") }
+}
+var archiveSettings = AppSettings()
+archiveSettings.archiveEnabled = true
+archiveSettings.archiveDirectory = "~/Research #1"
+let (parsedArchive, archiveIssues) = Settings.parse(Settings.render(archiveSettings))
+check(archiveIssues.isEmpty && parsedArchive.archiveEnabled && parsedArchive.archiveDirectory == "~/Research #1",
+      "archive settings round trip including spaces and #")
+let started = Date(timeIntervalSince1970: 1_780_000_000)
+let ended = started.addingTimeInterval(90_061)
+var run = GPUExperiment(startedAt: started)
+run.observe(memoryMiB: 4096, largest: nil)
+try run.write(label: "Demo", endedAt: ended, directory: home)
+let records = try fm.contentsOfDirectory(atPath: home).filter { $0.hasSuffix(".md") }
+check(records.count == 1, "one Markdown file per run")
+let recordPath = home + "/" + records[0]
+let record = try String(contentsOfFile: recordPath)
+let iso = ISO8601DateFormatter()
+iso.timeZone = .current
+check([iso.string(from: started), iso.string(from: ended), "25:01:01", "4096 MiB", "未知"].allSatisfy(record.contains),
+      "local timestamps, duration over 24h and unknown process fallback")
+do {
+    try run.write(label: "Demo", endedAt: ended, directory: recordPath)
+    check(false, "regular file is not a directory")
+} catch {
+    check(try String(contentsOfFile: recordPath) == record, "write failure leaves existing file untouched")
+}
+
 var incomplete = GPULoadJudge()
 _ = incomplete.next(cards: cards(2, 500, lastUtil: 85), previous: .unknown, host: host)
 let duplicate = Array(repeating: cards(1, 500)[0], count: 2)
@@ -108,6 +154,7 @@ settings.tailscaleCLI = home + "/mock-tailscale"
 settings.rustDeskApp = home + "/missing.app"
 settings.rustDeskConfigDir = home + "/missing"
 settings.configuredHosts = [host]
+settings.archiveDirectory = "~/Research #1"
 settings.gpuKeepAlive = false
 settings.gpuInterval = 60
 settings.pollInterval = 60
@@ -116,28 +163,93 @@ let program = """
 #!/bin/sh
 echo $$ >> "$HOME/runs"
 case "$(cat "$HOME/mode")" in
-  busy) echo '0, A, 1, 500, 16000'; echo '1, B, 80, 9000, 16000' ;;
+  busy) echo '0, A, 1, 500, 16000'; echo '1, B, 80, 9000, 16000'
+        echo '@processes'; echo '42 7000 3723 train.py' ;;
+  limited) echo '0, A, 1, 500, 16000'; echo '1, B, 85, 4000, 16000'
+           echo '@processes'; echo 'permission denied' ;;
   idle) echo '0, A, 1, 500, 16000'; echo '1, B, 0, 500, 16000' ;;
   partial) echo '0, A, 0, 500, 16000' ;;
   error) echo "private-error" >&2; exit 127 ;;
   offline) echo "private-offline" >&2; exit 255 ;;
   retry) echo idle > "$HOME/mode"; exit 255 ;;
   disconnect)
-    echo '0, A, 75, 7000, 16000'
-    echo '0, A, 0, 500, 16000'
-    echo '0, A, 0, 500, 16000'
+    echo '0, A, 75, 7000, 16000'; echo '@end'
+    echo '0, A, 0, 500, 16000'; echo '@end'
+    echo '0, A, 0, 500, 16000'; echo '@end'
     echo reconnect > "$HOME/mode"
     sleep 1
     exit 255 ;;
-  reconnect) echo '0, A, 0, 500, 16000'; exec /bin/sleep 30 ;;
+  reconnect) echo '0, A, 0, 500, 16000'; echo '@end'; exec /bin/sleep 30 ;;
   sleep) exec /bin/sleep 30 ;;
-  stream) echo '0, A, 75, 7000, 16000'; exec /bin/sleep 30 ;;
+  stream) echo '0, A, 75, 7000, 16000'; echo '@processes'
+          sleep 0.5; echo '42 6500 3 stream.py'; echo '@end'; exec /bin/sleep 30 ;;
 esac
 """
 func executable(_ file: String, _ contents: String) {
     write(contents, file)
     try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file)
 }
+// 在本机执行实际生成的远端 sh 脚本，只有驱动、Linux ps 和超时工具是替身。
+let demoGPU = GPUHost(label: "Demo", ssh: "demo", nvidiaSmi: "~/mock smi")
+executable(home + "/mock smi", """
+#!/bin/sh
+case "$1" in
+  --query-gpu=*) echo '0, A, 75, 7000, 16000' ;;
+  --query-compute-apps=*)
+    test ! -f "$HOME/deny" || exit 1
+    echo '42, 3000, /opt/bin/python3'
+    echo '42, 2000, /opt/bin/python3'
+    echo '53, 700, /opt/bin/python'
+    echo '61, 450, /opt/bin/runner'
+    echo '75, 400, /opt/bin/python'
+    ;;
+  *) exit 2 ;;
+esac
+""")
+executable(home + "/ps", """
+#!/bin/sh
+case "$3" in
+  42) echo '  3723 /opt/bin/python3 -u /work/train.py --token=secret' ;;
+  53) echo '    12 python -m team.eval --key secret' ;;
+  75) echo '    10 python -c print(secret) /work/secret.py' ;;
+  *) exit 1 ;;
+esac
+""")
+executable(home + "/timeout", "#!/bin/sh\nshift 3\nexec \"$@\"")
+let remote = "export PATH=\"$HOME:$PATH\"\n" + GPUProbe.sampleCommand(host: demoGPU)
+let response = Shell.run("/bin/sh", ["-c", remote])
+check(response.ok && !response.out.contains("secret") && !response.out.contains("/work/"),
+      "remote script strips paths, options and inline code")
+if case .ok(let data, let processes, _) = GPUProbe.sample(response.out) {
+    check(data.count == 1 && processes.map(\.name) == ["train.py", "team.eval", "runner", "python"]
+          && processes[0].memoryMiB == 5000 && processes[0].elapsed == 3723 && processes[2].elapsed == nil,
+          "remote script handles multi-GPU Python, modules and restricted ps")
+} else { check(false, "remote script returns GPU cards") }
+write("", home + "/deny")
+let denied = Shell.run("/bin/sh", ["-c", remote])
+check(denied.ok && denied.out.contains("7000") && !denied.out.contains("train.py"), "denied compute query preserves GPU data")
+try fm.removeItem(atPath: home + "/deny")
+let missingGPU = GPUHost(label: "Demo", ssh: "demo", nvidiaSmi: "~/does-not-exist")
+check(Shell.run("/bin/sh", ["-c", GPUProbe.sampleCommand(host: missingGPU)]).status == 127,
+      "optional process query cannot mask the primary query failure")
+let streamSSH = home + "/stream-ssh"
+executable(streamSSH, """
+#!/bin/sh
+export PATH="$HOME:$PATH"
+for command do :; done
+exec /bin/sh -c "$command"
+""")
+var streamSettings = settings
+streamSettings.sshPath = streamSSH
+var frames = 0
+let stream = GPUStream(host: demoGPU, interval: 1, settings: streamSettings) { result in
+    if case .ok(_, let processes, _) = result, processes.first?.name == "train.py" {
+        DispatchQueue.main.async { frames += 1 }
+    }
+}
+stream.start()
+check(wait(5) { frames >= 2 } && stream.connects == 1, "two actual remote loop frames share a single connection")
+stream.stop()
 executable(settings.sshPath, program)
 func selectMode(_ mode: String) { write(mode, home + "/mode") }
 func launches() -> [Int32] {
@@ -145,7 +257,7 @@ func launches() -> [Int32] {
     return contents.split(separator: "\n").compactMap { Int32($0) }
 }
 
-let watcher = GPUWatcher()
+var watcher = GPUWatcher()
 var updates = 0
 var finished = 0
 var latest: [GPUHostStatus] = []
@@ -154,6 +266,9 @@ watcher.onEvent = { event in if case .experimentFinished = event { finished += 1
 selectMode("busy")
 watcher.start()
 check(wait { latest.first?.load == .running }, "busy sample through mock SSH")
+check(latest.first?.processes.first?.name == "train.py" && launches().count == 1,
+      "processes carried by the original SSH probe")
+check(!Diagnostics.gpu(settings: settings, statuses: latest).contains("train.py"), "no process names in diagnostics")
 
 func sample(_ mode: String, _ expected: GPULoad, _ events: Int) {
     let before = updates
@@ -163,6 +278,8 @@ func sample(_ mode: String, _ expected: GPULoad, _ events: Int) {
           latest.first?.load == expected && finished == events, "\(mode) → \(expected.label), finished=\(events)")
 }
 
+sample("limited", .running, 0)
+check(latest.first?.processes.isEmpty == true, "no stale processes on permission failure")
 sample("offline", .offline, 0)
 sample("idle", .unknown, 0)
 sample("idle", .unknown, 0)
@@ -179,6 +296,7 @@ sample("idle", .unknown, 0)
 sample("idle", .unknown, 0)
 sample("idle", .idle, 1)
 sample("idle", .idle, 1)
+check(notes().isEmpty, "archive disabled")
 
 func verifyPause() {
     let pid = launches().last!
@@ -201,6 +319,7 @@ settings.gpuKeepAlive = true
 UserDefaults.standard.set(false, forKey: "showGPU")
 Settings.save(settings)
 check(wait { latest.first?.load == .running }, "resume streaming while GPU display hidden")
+check(latest.first?.processes.first?.name == "stream.py", "delayed process data belongs to the same stream frame")
 verifyPause()
 selectMode("disconnect")
 let reconnectStart = launches().count
@@ -220,6 +339,45 @@ check(launches().count == stoppedCount, "pause survives relaunch")
 
 Settings.setValue("开", forKey: "启用监控", inSection: "GPU 监控")
 check(Settings.current.gpuMonitoring && Settings.current.hosts.count == 1, "resume keeps hosts")
+settings.gpuKeepAlive = false
+settings.archiveEnabled = true
+settings.notifyExperimentDone = false
+Settings.save(settings)
+selectMode("idle")
+latest = []
+watcher = GPUWatcher()
+watcher.onUpdate = { values in updates += 1; latest = values }
+watcher.onEvent = { event in if case .experimentFinished = event { finished += 1 } }
+watcher.start()
+check(wait { latest.first?.load == .idle } && notes().isEmpty, "no archive on cold idle")
+sample("busy", .running, 1)
+sample("limited", .running, 1)
+sample("idle", .unknown, 1)
+sample("partial", .failed, 1)
+sample("idle", .unknown, 1)
+sample("idle", .unknown, 1)
+sample("offline", .offline, 1)
+sample("idle", .unknown, 1)
+sample("idle", .unknown, 1)
+check(notes().isEmpty, "partial and disconnected samples cannot archive")
+sample("idle", .idle, 2)
+sample("idle", .idle, 2)
+check(wait { notes().count == 1 }, "one note on confirmed completion with notifications off")
+let note = try String(contentsOfFile: vault + "/" + notes()[0])
+check(["private-label", "train.py", "9500 MiB", "开始", "结束", "总耗时"].allSatisfy(note.contains)
+      && !note.contains("private-target") && !note.contains(home), "record includes peak and alias only")
+sample("busy", .running, 2)
+for _ in 1...2 { sample("idle", .unknown, 2) }
+sample("idle", .idle, 3)
+check(wait { notes().count == 2 }, "next run has its own note")
+settings.archiveDirectory = vault + "/missing"
+Settings.save(settings)
+sample("limited", .running, 3)
+for _ in 1...2 { sample("idle", .unknown, 3) }
+sample("idle", .idle, 4)
+sample("idle", .idle, 4)
+watcher.stop()
+check(!fm.fileExists(atPath: settings.archiveDirectory) && notes().count == 2, "missing directory does not create files or repeat events")
 let cli = settings.tailscaleCLI!
 let monitor = LinkMonitor()
 var snapshot = Snapshot()

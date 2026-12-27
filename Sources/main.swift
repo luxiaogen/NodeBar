@@ -194,7 +194,7 @@ func runGPUTest() {
         let result = GPUProbe.probe(host: host)
         let cost = Int(Date().timeIntervalSince(started) * 1000)
         switch result {
-        case .ok(let cards, _):
+        case .ok(let cards, _, _):
             print("\(host.label)  [\(cost)ms]  \(cards.count) 张卡")
             for card in cards {
                 print(String(
@@ -1364,6 +1364,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
             if let since = status.busySince {
                 sub.addItem(AppDelegate.detailItem("本轮已运行 \(Format.duration(Date().timeIntervalSince(since)))"))
+            }
+            if !status.processes.isEmpty {
+                sub.addItem(.separator())
+                sub.addItem(AppDelegate.sectionHeader("计算进程 · 显存 · 已运行"))
+                for process in status.processes.prefix(5) {
+                    sub.addItem(AppDelegate.detailItem(process.menuLine))
+                }
+                if status.processes.count > 5 {
+                    sub.addItem(AppDelegate.detailItem("另有 \(status.processes.count - 5) 个进程"))
+                }
+                sub.addItem(.separator())
             }
         }
         let host = status.host
