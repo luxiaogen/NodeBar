@@ -1,0 +1,897 @@
+import Foundation
+
+// MARK: - 配置
+
+/// 一台被监控的机器。`ssh` 直接作为 ssh 的目标参数，所以既可以是
+/// `~/.ssh/config` 里的别名（推荐，端口与用户都写在别名里），也可以是 `user@host`。
+/// 来自设置文件的 `[机器：显示名]` 分组（旧版 `gpu-hosts.json` 迁移时也解码成它）。
+struct GPUHost: Codable, Identifiable {
+    /// 仅用于界面列表的身份，不写入文件。
+    var id = UUID()
+    var label: String
+    var ssh: String
+    /// 判定「正在跑实验」的利用率阈值（%）。
+    var busy: Double?
+    /// 判定「实验已结束」的利用率阈值（%）。
+    var idle: Double?
+    /// 显存「有负载」阈值（GB）。常态占用约 1–2 GB，明显高于此值即说明
+    /// 有程序把模型加载进显存了。各张卡分别使用该阈值。
+    var vramBusyGb: Double?
+    /// 显存「无负载」阈值（GB）。
+    var vramIdleGb: Double?
+    /// 远端 nvidia-smi 路径；nil 表示直接用 `nvidia-smi`。
+    var nvidiaSmi: String?
+    var enabled: Bool = true
+
+    init(label: String, ssh: String, busy: Double? = nil, idle: Double? = nil,
+         vramBusyGb: Double? = nil, vramIdleGb: Double? = nil, nvidiaSmi: String? = nil) {
+        self.label = label
+        self.ssh = ssh
+        self.busy = busy
+        self.idle = idle
+        self.vramBusyGb = vramBusyGb
+        self.vramIdleGb = vramIdleGb
+        self.nvidiaSmi = nvidiaSmi
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case label, ssh, busy, idle, vramBusyGb, vramIdleGb, nvidiaSmi
+    }
+
+    var busyThreshold: Double { busy ?? 30 }
+    var idleThreshold: Double { idle ?? 10 }
+    var vramBusyThreshold: Double { (vramBusyGb ?? 3) * 1024 }
+    var vramIdleThreshold: Double { (vramIdleGb ?? 2) * 1024 }
+    var nvidiaSmiCommand: String { nvidiaSmi ?? "nvidia-smi" }
+}
+
+// MARK: - 采样模型
+
+struct GPUCard {
+    var index: Int
+    var name: String
+    /// GPU 利用率（%）。
+    var util: Double
+    /// 已用显存（MiB）。
+    var memUsed: Double
+    /// 总显存（MiB）。
+    var memTotal: Double
+}
+
+/// 由采样序列推断出的机器状态。
+///
+/// 刻意把 `offline` / `failed` 与 `idle` 分开：连不上机器和「实验跑完了」是完全不同的
+/// 结论，混在一起会给出错误的判断。
+enum GPULoad {
+    case unknown
+    case running
+    case idle
+    case offline
+    case failed
+
+    var label: String {
+        switch self {
+        case .unknown: return "待定"
+        case .running: return "运行中"
+        case .idle: return "空闲"
+        case .offline: return "离线"
+        case .failed: return "异常"
+        }
+    }
+}
+
+struct GPUHostStatus {
+    var host: GPUHost
+    var load: GPULoad = .unknown
+    var cards: [GPUCard] = []
+    var detail: String = ""
+    var updatedAt: Date?
+    /// 本轮实验的开始时间：进入「运行中」时记下，确认「空闲」时清空。
+    /// 「待定」与短暂离线不清空——它们不代表实验结束。
+    var busySince: Date?
+
+    /// 多卡取峰值作为该机器的负载代表。
+    var peakUtil: Double? { cards.map { $0.util }.max() }
+    var memUsed: Double? { cards.isEmpty ? nil : cards.reduce(0) { $0 + $1.memUsed } }
+    var memTotal: Double? { cards.isEmpty ? nil : cards.reduce(0) { $0 + $1.memTotal } }
+
+    /// 环形图标应填充的比例（0...1）。无可用数据时返回 nil——
+    /// 「没有数据」与「占用 0%」必须呈现得不一样，否则会把离线误读成实验跑完。
+    var ringProgress: Double? { ringProgress(.utilization) }
+
+    func ringProgress(_ metric: RingMetric) -> Double? {
+        switch load {
+        case .offline, .failed:
+            return nil
+        case .unknown, .running, .idle:
+            switch metric {
+            case .utilization:
+                guard let peak = peakUtil else { return nil }
+                return min(1, max(0, peak / 100))
+            case .memory:
+                guard let used = memUsed, let total = memTotal, total > 0 else { return nil }
+                return min(1, max(0, used / total))
+            }
+        }
+    }
+}
+
+/// 菜单栏圆环代表的指标。
+enum RingMetric: String {
+    /// GPU 利用率：此刻在不在算。
+    case utilization
+    /// 显存占用：实验进程还在不在（更稳，不随数据加载阶段波动）。
+    case memory
+}
+
+// MARK: - 探测
+
+enum GPUProbeResult {
+    case ok([GPUCard], newWindow: Bool = false)
+    /// SSH 层就不可达。附带原因，不要把 ssh 的真实报错丢掉。
+    case offline(String)
+    case failure(String)
+}
+
+enum GPUProbe {
+    static let queryArguments =
+        "--query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits"
+
+    /// 探测一台机器。连接层失败时**重试一次**再判定离线。
+    ///
+    /// 原因：Tailscale 链路偶发抖动会让单次 SSH 握手失败，但对端其实完全可达。
+    /// 若不重试就直接报「离线」，短暂的网络抖动会被误读成「机器关机」，
+    /// 而这恰恰是本功能最不能出错的地方——它和「实验跑完」是两回事。
+    static func probe(host: GPUHost, settings: AppSettings = Settings.current, batch: Shell.Batch? = nil) -> GPUProbeResult {
+        let first = attempt(host: host, settings: settings, batch: batch)
+        guard case .offline = first else { return first }
+        Thread.sleep(forTimeInterval: 2)
+        let retry = attempt(host: host, settings: settings, batch: batch)
+        if case .ok(let cards, _) = retry { return .ok(cards, newWindow: true) }
+        return retry
+    }
+
+    private static func attempt(host: GPUHost, settings: AppSettings, batch: Shell.Batch?) -> GPUProbeResult {
+        let timeout = settings.sshTimeout
+        // ConnectTimeout 要比整体超时短，ssh 才来得及把真实原因写到 stderr。
+        let connectTimeout = max(2, Int(timeout) - 2)
+        let result = Shell.run(settings.resolvedSSHPath, [
+            "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ConnectTimeout=\(connectTimeout)",
+            host.ssh, "\(host.nvidiaSmiCommand) \(queryArguments)",
+        ], timeout: timeout, batch: batch)
+
+        if result.timedOut { return .offline("连接超时（\(Int(timeout))s）") }
+
+        // ssh 自身失败时，真正有用的信息是 stderr 的最后一行（如无法解析主机名）。
+        let lastErrorLine = result.err
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last(where: { !$0.isEmpty }) ?? ""
+
+        if result.status == 255 {
+            return .offline(lastErrorLine.isEmpty ? "ssh 退出码 255" : lastErrorLine)
+        }
+        guard result.status == 0 else {
+            return .failure(lastErrorLine.isEmpty ? "ssh 退出码 \(result.status)" : lastErrorLine)
+        }
+
+        let cards = parse(result.out)
+        return cards.isEmpty ? .failure("nvidia-smi 未返回可用数据") : .ok(cards)
+    }
+
+    /// 解析 `index, name, utilization.gpu, memory.used, memory.total`。
+    /// 卡名理论上可能含逗号，因此从右侧定位数值字段，中间部分整体作为名称。
+    static func parse(_ text: String) -> [GPUCard] {
+        var cards: [GPUCard] = []
+        for rawLine in text.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            let parts = line.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count >= 5,
+                  let index = Int(parts[0]), index >= 0,
+                  let util = Double(parts[parts.count - 3]), (0...100).contains(util),
+                  let memUsed = Double(parts[parts.count - 2]), memUsed >= 0,
+                  let memTotal = Double(parts[parts.count - 1]), memTotal.isFinite, memTotal > 0, memUsed <= memTotal
+            else { return [] }
+            let name = parts[1..<(parts.count - 3)].joined(separator: ", ")
+            cards.append(GPUCard(index: index, name: name, util: util, memUsed: memUsed, memTotal: memTotal))
+        }
+        return cards
+    }
+}
+
+// MARK: - 判定（滞回 + 滑动窗口）
+
+/// 判定的核心问题：**这台机器上还有没有实验**。用两个信号，各有短板：
+///
+/// - **GPU 利用率**：反映「此刻在不在算」。但训练的数据加载、评估、checkpoint 阶段
+///   都会让它掉到 0，单看它会误报「实验结束」。
+/// - **显存占用**：数据加载期间模型可能仍在显存中。阈值需参考单卡的空闲基线。
+///
+/// 因此两者取「或」：任一信号表明有负载就不算空闲；只有两者都低才确认空闲。
+///
+/// 窗口规则（抗瞬时抖动，但过渡态不许冒充「运行中」）：
+/// - 当前帧有负载 → **运行中**（橙）
+/// - 窗口里还有负载记录、但当前帧已不忙 → **待定**（灰）
+/// - 窗口填满且全部空闲 → **空闲**（绿）
+struct GPULoadJudge {
+    private struct Sample {
+        let busy: Bool
+        let idle: Bool
+    }
+
+    private let windowSize = 3
+    private var window: [Sample] = []
+
+    private var expectedCards = Set<Int>()
+
+    mutating func reset() { window.removeAll() }
+
+    mutating func next(cards: [GPUCard], previous: GPULoad, host: GPUHost) -> GPULoad {
+        let indices = Set(cards.map(\.index))
+        // 断线后仍记住见过的卡，防止只收到部分空闲卡就宣告结束。
+        guard !cards.isEmpty, indices.count == cards.count, indices.isSuperset(of: expectedCards) else {
+            reset()
+            return .failed
+        }
+        let firstSample = expectedCards.isEmpty
+        expectedCards = indices
+        let busy = cards.contains { $0.util >= host.busyThreshold || $0.memUsed >= host.vramBusyThreshold }
+        let idle = cards.allSatisfy { $0.util <= host.idleThreshold && $0.memUsed <= host.vramIdleThreshold }
+
+        window.append(Sample(busy: busy, idle: idle))
+        if window.count > windowSize { window.removeFirst() }
+
+        if busy { return .running }
+        if window.contains(where: { $0.busy }) { return .unknown }
+        if window.count >= windowSize, window.allSatisfy({ $0.idle }) { return .idle }
+
+        // 冷启动可直接显示空闲。断线或采样失败后必须重新积累完整窗口。
+        if previous == .offline || previous == .failed { return .unknown }
+        if firstSample, previous == .unknown, idle { return .idle }
+        return previous
+    }
+}
+
+// MARK: - 常驻采样连接
+
+/// 一台机器一条常驻 ssh 连接，远端跑 `nvidia-smi … -l <间隔>` 持续输出。
+///
+/// 为什么不再每次新建连接：每次采样的服务器开销里，`nvidia-smi` 本身只占约 20–40ms，
+/// 大头是 **ssh 握手 + 登录 shell 初始化**。
+/// 常驻后这些开销只在建连时付一次，此后每次采样只是一个早已初始化好的 nvidia-smi
+/// 醒来查询一次 NVML，服务器侧几乎为零。远端命令用 `exec`，shell 不会常驻。
+///
+/// 资源纪律（与 `Shell.run` 同样严格）：读取在本对象自己的专用线程上用 `poll` 完成，
+/// 描述符与子进程由 `defer` 兜底收尾，不把释放交给「何时被调度」不确定的队列。
+final class GPUStream {
+    let host: GPUHost
+    let interval: Int
+    private let settings: AppSettings
+    private let onResult: (GPUProbeResult) -> Void
+
+    private let lock = NSLock()
+    private var stopped = false
+    private var process: Process?
+    private var _connects = 0
+
+    /// 建连次数，供诊断（持续增长说明连接反复断开）。
+    var connects: Int { lock.lock(); defer { lock.unlock() }; return _connects }
+
+    init(host: GPUHost, interval: TimeInterval, settings: AppSettings,
+         onResult: @escaping (GPUProbeResult) -> Void) {
+        self.host = host
+        self.interval = max(1, Int(interval.rounded()))
+        self.settings = settings
+        self.onResult = onResult
+    }
+
+    func start() {
+        let thread = Thread { [self] in self.run() }
+        thread.name = "gpu.stream.\(host.label)"
+        thread.start()
+    }
+
+    /// 立即返回；线程会在 0.3 秒内察觉并完成收尾。
+    func stop() {
+        lock.lock()
+        stopped = true
+        let running = process
+        lock.unlock()
+        if let running, running.isRunning { running.terminate() }
+    }
+
+    private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+
+    private func emit(_ result: GPUProbeResult) {
+        if !isStopped { onResult(result) }
+    }
+
+    private struct Outcome {
+        var hadData: Bool
+        var result: GPUProbeResult
+    }
+
+    private func run() {
+        var failures = 0
+        while !isStopped {
+            let outcome = session()
+            if isStopped { break }
+            if outcome.hadData { failures = 0 }
+            failures += 1
+            // 第一次断开静默重连（相当于旧版「重试一次」）：Tailscale 偶发抖动不该被报成离线。
+            if failures >= 2 { emit(outcome.result) }
+            // 连不上时逐步放慢重连，免得反复敲一台关着的机器；上限为 4 个采样间隔。
+            let delay = failures == 1
+                ? 2
+                : min(Double(interval) * 4, Double(interval) * pow(2, Double(failures - 2)))
+            let until = Date().addingTimeInterval(delay)
+            while Date() < until, !isStopped { usleep(250_000) }
+        }
+    }
+
+    /// 远端命令。用 `exec sh -c` 统一成 POSIX sh，兼容不同登录 shell。
+    ///
+    /// 必须让远端在「本地连接没了」时自己退出：Tailscale SSH 在客户端断开后不会结束远端进程，
+    /// 实测会留下孤儿 nvidia-smi。做法是后台跑 nvidia-smi，另起一个读 stdin 的哨兵：
+    /// - stdin 读到 EOF（本地关闭或进程死亡）→ 哨兵杀掉 nvidia-smi；
+    /// - nvidia-smi 自己退出 → `wait` 返回，顺手杀掉哨兵，sh 退出，本地读到 EOF。
+    /// 异步命令的 stdin 会被 sh 重定向到 /dev/null，所以先把真正的 stdin 复制到 fd 3。
+    static func remoteCommand(host: GPUHost, interval: Int) -> String {
+        let smi = "\(host.nvidiaSmiCommand) \(GPUProbe.queryArguments) -l \(interval)"
+        let script = "exec 3<&0; \(smi) </dev/null & P=$!; { read _ <&3; kill $P; } </dev/null & R=$!; "
+            + "wait $P; S=$?; kill $R 2>/dev/null; exit $S"
+        return "exec sh -c " + Format.shellQuote(script)
+    }
+
+    private func session() -> Outcome {
+        let sshPath = settings.resolvedSSHPath
+        guard FileManager.default.isExecutableFile(atPath: sshPath) else {
+            return Outcome(hadData: false, result: .failure("找不到 ssh：\(sshPath)"))
+        }
+        let connectTimeout = max(2, Int(settings.sshTimeout) - 2)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: sshPath)
+        process.arguments = [
+            "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ConnectTimeout=\(connectTimeout)",
+            // 保活：Mac 睡眠、网络切换后能较快发现连接已死。
+            "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3",
+            host.ssh,
+            GPUStream.remoteCommand(host: host, interval: interval),
+        ]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        // stdin 用一条由本进程持有写端的管道：本进程退出（哪怕被强杀）写端随之关闭，
+        // 远端读到 EOF 就会结束 nvidia-smi。不能给 /dev/null，否则远端立刻读到 EOF。
+        let inPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        process.standardInput = inPipe
+        process.environment = Shell.environment
+
+        lock.lock()
+        if stopped { lock.unlock(); return Outcome(hadData: false, result: .failure("已停止")) }
+        do {
+            try process.run()
+        } catch {
+            lock.unlock()
+            return Outcome(hadData: false, result: .failure("\(error.localizedDescription)"))
+        }
+        self.process = process
+        _connects += 1
+        lock.unlock()
+
+        try? outPipe.fileHandleForWriting.close()
+        try? errPipe.fileHandleForWriting.close()
+        try? inPipe.fileHandleForReading.close()
+        defer {
+            // 先关 stdin 写端：让远端自己收尾，再关读端、结束本地 ssh。
+            try? inPipe.fileHandleForWriting.close()
+            try? outPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForReading.close()
+            if process.isRunning {
+                Shell.forceTerminate(process)
+                _ = Shell.waitForExit(process, timeout: 2)
+            }
+            lock.lock()
+            self.process = nil
+            lock.unlock()
+        }
+
+        let outFD = outPipe.fileHandleForReading.fileDescriptor
+        let errFD = errPipe.fileHandleForReading.fileDescriptor
+        var pending = [outFD, errFD]
+        var lineBuffer = Data()
+        var errBuffer = Data()
+        var batch: [String] = []
+        var hadData = false
+        let started = Date()
+        var lastData = Date()
+        let firstDeadline = settings.sshTimeout + 5
+        let stallLimit = Double(interval) * 2 + settings.sshTimeout + 5
+
+        func flush() {
+            guard !batch.isEmpty else { return }
+            let lines = batch
+            batch.removeAll()
+            let cards = GPUProbe.parse(lines.joined(separator: "\n"))
+            if cards.isEmpty {
+                emit(.failure(lines.first ?? "nvidia-smi 未返回可用数据"))
+            } else {
+                emit(.ok(cards, newWindow: !hadData))
+                hadData = true
+            }
+        }
+
+        while !pending.isEmpty, !isStopped {
+            var set = pending.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+            let ready = poll(&set, nfds_t(set.count), 300)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if ready == 0 {
+                // 一轮输出在几毫秒内写完，静默 300ms 即视为这一轮结束。
+                flush()
+                if !hadData, Date().timeIntervalSince(started) > firstDeadline {
+                    return Outcome(hadData: false, result: .offline("连接超时（\(Int(firstDeadline))s）"))
+                }
+                if hadData, Date().timeIntervalSince(lastData) > stallLimit {
+                    return Outcome(hadData: true, result: .offline("超过 \(Int(stallLimit))s 没有收到数据"))
+                }
+                continue
+            }
+            for entry in set where entry.revents != 0 {
+                var chunk = [UInt8](repeating: 0, count: 16384)
+                let count = read(entry.fd, &chunk, chunk.count)
+                if count <= 0 {
+                    pending.removeAll { $0 == entry.fd }
+                    continue
+                }
+                if entry.fd == errFD {
+                    errBuffer.append(contentsOf: chunk[0..<count])
+                    if errBuffer.count > 8192 { errBuffer = errBuffer.suffix(4096) }
+                    continue
+                }
+                lastData = Date()
+                lineBuffer.append(contentsOf: chunk[0..<count])
+                while let newline = lineBuffer.firstIndex(of: 0x0A) {
+                    let lineData = lineBuffer[lineBuffer.startIndex..<newline]
+                    lineBuffer.removeSubrange(lineBuffer.startIndex...newline)
+                    let line = String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                    guard !line.isEmpty else { continue }
+                    // 同一编号再次出现 = 新一轮开始。
+                    let index = line.split(separator: ",").first.map(String.init)
+                    if let index, batch.contains(where: { $0.split(separator: ",").first.map(String.init) == index }) {
+                        flush()
+                    }
+                    batch.append(line)
+                }
+            }
+        }
+        if process.isRunning, !Shell.waitForExit(process, timeout: 2) {
+            return Outcome(hadData: hadData, result: .offline("连接无响应"))
+        }
+        let status = process.isRunning ? -9 : process.terminationStatus
+        // 异常退出时最后一批数据可能被截断，不能用来确认空闲。
+        if status == 0 && lineBuffer.isEmpty { flush() }
+        let lastError = String(decoding: errBuffer, as: UTF8.self)
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last(where: { !$0.isEmpty }) ?? ""
+        if status == 255 {
+            return Outcome(hadData: hadData, result: .offline(lastError.isEmpty ? "ssh 退出码 255" : lastError))
+        }
+        if status == 127 {
+            return Outcome(hadData: hadData, result: .failure("远端找不到 \(host.nvidiaSmiCommand)"))
+        }
+        return Outcome(hadData: hadData, result: .failure(lastError.isEmpty ? "采样连接退出（退出码 \(status)）" : lastError))
+    }
+}
+
+// MARK: - 采样循环
+
+/// 值得提醒用户的状态变化。由 `GPUWatcher` 判定，交给界面层决定是否发通知。
+enum GPUEvent {
+    /// 运行中 → 确认空闲。附带本轮实验的持续时间（若已知）。
+    case experimentFinished(label: String, duration: TimeInterval?)
+    case hostOffline(label: String, reason: String)
+    case hostBackOnline(label: String)
+}
+
+/// 汇总各机器的 GPU 状态。两种采样方式（设置「保持连接」）：
+/// - 常驻连接（默认）：每台一条 `GPUStream`，数据到达即判定。
+/// - 每次新连接：定时器心跳，到点后并发执行一次性 `GPUProbe.probe`。
+///
+/// 降频：所有可连接的机器持续空闲「降频前连续空闲次数 × 采样间隔」后，改用空闲采样间隔；
+/// 有机器开跑立即恢复。全部连不上不算空闲（应保持快间隔以便尽快恢复）。
+final class GPUWatcher {
+    var onUpdate: (([GPUHostStatus]) -> Void)?
+    var onEvent: ((GPUEvent) -> Void)?
+
+    private let queue = DispatchQueue(label: "link.gpu.watch")
+    private let probeQueue = DispatchQueue(label: "link.gpu.probe", attributes: .concurrent)
+    private var timer: DispatchSourceTimer?
+    private var batch: Shell.Batch?
+
+    private var settings = Settings.current
+    private var statuses: [GPUHostStatus] = []
+    private var judges: [String: GPULoadJudge] = [:]
+    private var lastProbeAt = Date.distantPast
+    private var allIdleSince: Date?
+    private var slowMode = false
+    private var streams: [String: GPUStream] = [:]
+    private var streamTokens: [String: UUID] = [:]
+    /// 连续离线次数；连续 2 次才发离线通知，避免一次抖动就打扰用户。
+    private var offlineStreaks: [String: Int] = [:]
+    private var offlineNotified: Set<String> = []
+    private var settingsObserver: NSObjectProtocol?
+
+    private static let offlineNotifyStreak = 2
+
+    private var currentInterval: TimeInterval { slowMode ? settings.gpuIdleInterval : settings.gpuInterval }
+
+    func start() {
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: Settings.didChange, object: nil, queue: nil
+        ) { [weak self] _ in
+            let latest = Settings.current
+            self?.queue.async { self?.apply(settings: latest) }
+        }
+        queue.async { [weak self] in self?.configureMode() }
+    }
+
+    func stop() {
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        settingsObserver = nil
+        queue.sync { [weak self] in
+            self?.stopSampling()
+        }
+    }
+
+    /// 手动刷新 / 从睡眠唤醒：常驻模式下重建连接（旧连接很可能已失效），一次性模式下立即采样。
+    func probeNow() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard self.settings.gpuMonitoring else { return }
+            if self.settings.gpuKeepAlive {
+                self.stopAllStreams()
+                self.syncStreams()
+            } else {
+                self.lastProbeAt = .distantPast
+                self.tick()
+            }
+        }
+    }
+
+    // MARK: - 模式与配置
+
+    private func stopSampling() {
+        timer?.cancel()
+        timer = nil
+        batch?.cancel()
+        batch = nil
+        stopAllStreams()
+        lastProbeAt = .distantPast
+    }
+
+    private func configureMode() {
+        guard settings.gpuMonitoring else { return }
+        if settings.gpuKeepAlive {
+            syncStreams()
+        } else {
+            armTimer()
+            tick()
+        }
+    }
+
+    private static func signature(_ host: GPUHost) -> String {
+        "\(host.label)|\(host.ssh)|\(host.busyThreshold)|\(host.idleThreshold)|\(host.vramBusyThreshold)|\(host.vramIdleThreshold)|\(host.nvidiaSmiCommand)"
+    }
+
+    private func apply(settings latest: AppSettings) {
+        let old = settings
+        settings = latest
+        if !latest.gpuMonitoring || !old.gpuMonitoring {
+            stopSampling()
+            statuses.removeAll()
+            judges.removeAll()
+            offlineStreaks.removeAll()
+            offlineNotified.removeAll()
+            allIdleSince = nil
+            slowMode = false
+            recordDiagnostics()
+            publish()
+            configureMode()
+            return
+        }
+        let hostsChanged = old.hosts.map(GPUWatcher.signature) != latest.hosts.map(GPUWatcher.signature)
+        if hostsChanged {
+            // 只保留配置未变的机器状态，避免新阈值触发旧任务的结束通知。
+            let unchanged = Set(latest.hosts.filter { host in
+                old.hosts.contains { GPUWatcher.signature($0) == GPUWatcher.signature(host) }
+            }.map(\.ssh))
+            judges = judges.filter { unchanged.contains($0.key) }
+            offlineStreaks = offlineStreaks.filter { unchanged.contains($0.key) }
+            offlineNotified.formIntersection(unchanged)
+            allIdleSince = nil
+            slowMode = false
+            statuses = latest.hosts.compactMap { host in
+                guard unchanged.contains(host.ssh), var status = statuses.first(where: { $0.host.ssh == host.ssh }) else { return nil }
+                status.host = host
+                return status
+            }
+            publish()
+        }
+        let modeChanged = old.gpuKeepAlive != latest.gpuKeepAlive
+        let connectionChanged = old.sshPath != latest.sshPath || old.sshTimeout != latest.sshTimeout
+        if modeChanged || (!latest.gpuKeepAlive && (hostsChanged || connectionChanged)) {
+            stopSampling()
+            configureMode()
+        } else if latest.gpuKeepAlive {
+            if connectionChanged { stopAllStreams() }
+            syncStreams()
+        } else {
+            if abs(old.gpuInterval - latest.gpuInterval) > 0.5 { armTimer() }
+        }
+    }
+
+    // MARK: - 常驻连接
+
+    /// 让常驻连接与配置一致：新增的建、删除的停、机器参数或采样间隔变了的重建。
+    private func syncStreams() {
+        guard settings.gpuMonitoring, settings.gpuKeepAlive else { return }
+        let interval = currentInterval
+        let wanted = Dictionary(uniqueKeysWithValues: settings.hosts.map { ($0.ssh, $0) })
+
+        for (ssh, stream) in streams {
+            let host = wanted[ssh]
+            let stale = host == nil
+                || GPUWatcher.signature(host!) != GPUWatcher.signature(stream.host)
+                || stream.interval != max(1, Int(interval.rounded()))
+            if stale {
+                stream.stop()
+                streams[ssh] = nil
+                streamTokens[ssh] = nil
+            }
+        }
+        for host in settings.hosts where streams[host.ssh] == nil {
+            let token = UUID()
+            let stream = GPUStream(host: host, interval: interval, settings: settings) { [weak self] result in
+                self?.queue.async {
+                    guard let self, self.streamTokens[host.ssh] == token else { return }
+                    let current = self.settings.hosts.first { $0.ssh == host.ssh } ?? host
+                    self.apply(results: [host.ssh: result], hosts: [current])
+                }
+            }
+            streams[host.ssh] = stream
+            streamTokens[host.ssh] = token
+            stream.start()
+        }
+        if settings.hosts.isEmpty, !statuses.isEmpty {
+            statuses = []
+            publish()
+        }
+    }
+
+    private func stopAllStreams() {
+        streams.values.forEach { $0.stop() }
+        streams.removeAll()
+        streamTokens.removeAll()
+    }
+
+    // MARK: - 每次新连接
+
+    /// 心跳 = 快间隔；每次心跳再判断是否「到点」，所以降频不需要重建定时器。
+    private func armTimer() {
+        timer?.cancel()
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        let interval = settings.gpuInterval
+        source.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(500))
+        source.setEventHandler { [weak self] in self?.tick() }
+        source.resume()
+        timer = source
+    }
+
+    private func tick() {
+        guard batch == nil, settings.gpuMonitoring, !settings.gpuKeepAlive else { return }
+
+        let hosts = settings.hosts
+        guard !hosts.isEmpty else {
+            if !statuses.isEmpty {
+                statuses = []
+                publish()
+            }
+            return
+        }
+
+        guard Date().timeIntervalSince(lastProbeAt) >= currentInterval - 0.5 else { return }
+
+        let batch = Shell.Batch()
+        self.batch = batch
+        lastProbeAt = Date()
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var results: [String: GPUProbeResult] = [:]
+        let snapshot = settings
+
+        for host in hosts {
+            group.enter()
+            probeQueue.async {
+                let result = GPUProbe.probe(host: host, settings: snapshot, batch: batch)
+                lock.lock()
+                results[host.ssh] = result
+                lock.unlock()
+                group.leave()
+            }
+        }
+
+        group.notify(queue: queue) { [weak self] in
+            guard let self, self.batch === batch else { return }
+            self.batch = nil
+            lock.lock()
+            let collected = results
+            lock.unlock()
+            // 机器配置变更会取消整个批次，上面的身份检查已排除旧结果。
+            self.apply(results: collected, hosts: hosts)
+        }
+    }
+
+    // MARK: - 判定
+
+    private func apply(results: [String: GPUProbeResult], hosts: [GPUHost]) {
+        let now = Date()
+        var updated: [String: GPUHostStatus] = [:]
+        var events: [GPUEvent] = []
+
+        for host in hosts {
+            let old = statuses.first { $0.host.ssh == host.ssh }
+            let previous = old?.load ?? .unknown
+            var judge = judges[host.ssh] ?? GPULoadJudge()
+            var status = GPUHostStatus(host: host)
+            status.busySince = old?.busySince
+
+            switch results[host.ssh] ?? .offline("无结果") {
+            case .ok(let cards, let newWindow):
+                status.cards = cards
+                status.updatedAt = now
+                // 静默重试成功也会中断连续采样，不能把重连前后的空闲帧拼成三帧。
+                let recovering = newWindow && old?.busySince != nil
+                if recovering { judge.reset() }
+                status.load = judge.next(cards: cards, previous: recovering ? .unknown : previous, host: host)
+                if status.load == .failed { status.detail = "GPU 数据不完整或卡号重复" }
+            case .offline(let reason):
+                status.load = .offline
+                status.detail = reason
+                // 离线时保留上一帧的数据与时间，菜单里能看到「最后一次看到的样子」。
+                status.cards = old?.cards ?? []
+                status.updatedAt = old?.updatedAt
+                judge.reset()
+            case .failure(let message):
+                status.load = .failed
+                status.detail = message
+                judge.reset()
+            }
+
+            // 运行时长：进入运行中记起点，确认空闲时结算。
+            switch status.load {
+            case .running:
+                if status.busySince == nil { status.busySince = now }
+            case .idle:
+                if let since = status.busySince {
+                    events.append(.experimentFinished(label: host.label, duration: now.timeIntervalSince(since)))
+                }
+                status.busySince = nil
+            default:
+                break
+            }
+
+            // 离线通知：连续多轮才算，恢复时再报一次。
+            if status.load == .offline {
+                let streak = (offlineStreaks[host.ssh] ?? 0) + 1
+                offlineStreaks[host.ssh] = streak
+                if streak >= GPUWatcher.offlineNotifyStreak, !offlineNotified.contains(host.ssh) {
+                    offlineNotified.insert(host.ssh)
+                    events.append(.hostOffline(label: host.label, reason: status.detail))
+                }
+            } else {
+                offlineStreaks[host.ssh] = 0
+                if offlineNotified.remove(host.ssh) != nil {
+                    events.append(.hostBackOnline(label: host.label))
+                }
+            }
+
+            judges[host.ssh] = judge
+            updated[host.ssh] = status
+        }
+
+        statuses = settings.hosts.compactMap { host in
+            updated[host.ssh] ?? statuses.first { $0.host.ssh == host.ssh }
+        }
+        updateIdleMode(now: now)
+        recordDiagnostics()
+        publish()
+        if !events.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                guard Settings.current.gpuMonitoring else { return }
+                events.forEach { self?.onEvent?($0) }
+            }
+        }
+    }
+
+    /// 只有「至少一台能取到数据、且没有任何一台在跑」才计入空闲时长。
+    private func updateIdleMode(now: Date) {
+        let anyRunning = statuses.contains { $0.load == .running || $0.load == .unknown }
+        let anyUsable = statuses.contains { $0.load != .offline && $0.load != .failed && !$0.cards.isEmpty }
+        if anyRunning || !anyUsable {
+            allIdleSince = nil
+        } else if allIdleSince == nil {
+            allIdleSince = now
+        }
+        let threshold = Double(settings.idleStreakLimit) * settings.gpuInterval
+        let slow = allIdleSince.map { now.timeIntervalSince($0) >= threshold - 0.5 } ?? false
+        guard slow != slowMode else { return }
+        slowMode = slow
+        // 常驻模式下间隔写在远端命令里，切换快慢需要重建连接（一次握手，很少发生）。
+        if settings.gpuKeepAlive { syncStreams() }
+    }
+
+    /// 把环境与探测结果落到偏好里（`defaults read com.luxiaogen.nodebar gpuDiagnostics`），
+    /// 便于在没有 GUI、无法截图的情况下排查「明明可达却显示离线」。
+    private func recordDiagnostics() {
+        var lines = [Diagnostics.gpu(settings: settings, statuses: statuses)]
+        lines.append("间隔=\(Int(currentInterval))s 降频=\(slowMode)")
+        for (index, status) in statuses.enumerated() {
+            if let connects = streams[status.host.ssh]?.connects {
+                lines.append("主机 \(index + 1) 建连=\(connects)")
+            }
+        }
+        // 时间戳放在比较之外：内容不变时不必每轮都写偏好。
+        let body = lines.joined(separator: "\n")
+        if UserDefaults.standard.string(forKey: "gpuDiagnosticsBody") != body {
+            UserDefaults.standard.set(body, forKey: "gpuDiagnosticsBody")
+            UserDefaults.standard.set("时间 \(Date())\n" + body, forKey: "gpuDiagnostics")
+        }
+    }
+
+    private func publish() {
+        let snapshot = statuses
+        DispatchQueue.main.async { [weak self] in
+            self?.onUpdate?(snapshot)
+        }
+    }
+}
+
+/// 诊断只使用固定字段和计数，不拼接主机、路径、配置文本或外部命令的输出。
+enum Diagnostics {
+    static func gpu(settings: AppSettings, statuses: [GPUHostStatus]) -> String {
+        let fds = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
+        let ssh = FileManager.default.isExecutableFile(atPath: settings.resolvedSSHPath)
+        var lines = ["SSH 可用=\(ssh) FD=\(fds) Shell未收尾=\(Shell.outstanding)"]
+        if settings.gpuMonitoring {
+            lines.append("GPU 模式=\(settings.gpuKeepAlive ? "常驻连接" : "每次新连接") 主机数=\(settings.hosts.count)")
+            for (index, status) in statuses.enumerated() {
+                lines.append("主机 \(index + 1) \(status.load.label)")
+            }
+        } else {
+            lines.append("GPU 已暂停")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func report(snapshot: Snapshot, statuses: [GPUHostStatus]) -> String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        return [
+            "NodeBar \(version)",
+            "设置问题数=\(Settings.issues.count)",
+            "Tailscale 可用=\(Tailscale.binary != nil) 链路=\(snapshot.state.kind)",
+            gpu(settings: Settings.current, statuses: statuses),
+        ].joined(separator: "\n")
+    }
+}

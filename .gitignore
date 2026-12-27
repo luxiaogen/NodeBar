@@ -1,0 +1,32 @@
+# macOS
+.DS_Store
+.AppleDouble
+._*
+
+# Builds and Xcode
+/build/
+/.build/
+DerivedData/
+*.dSYM
+xcuserdata/
+*.xcuserstate
+
+# Local editors and development records
+.vscode/
+.idea/
+.workbuddy/
+
+# Temporary files and local configuration
+/temp/
+*.bak
+*.tmp
+*.log
+.env
+.env.*
+设置.txt
+gpu-hosts.json
+gpu-hosts.json.*
+
+# Python
+__pycache__/
+*.pyc

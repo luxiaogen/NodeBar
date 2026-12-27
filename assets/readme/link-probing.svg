@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470"
+     role="img" aria-labelledby="linkTitle linkDesc">
+  <title id="linkTitle">链路判定结合三种信号</title>
+  <desc id="linkDesc">第一步每 2 秒读取 tailscale status --json 的 CurAddr，非空即判直连且不发任何网络包；
+  第二步仅在 CurAddr 为空且链路活跃时执行 tailscale ping，扫描全部响应寻找 via 直连端点，因为首包可能走 DERP；
+  第三步 RustDesk 中继会话优先级最高，直接判为中转。空闲时状态固定为待机，不发任何探测包。</desc>
+
+  <rect width="1200" height="470" rx="26" fill="#0B1220"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="468.5" rx="25.25" fill="none" stroke="#1D2A40" stroke-width="1.5"/>
+
+  <g id="heading">
+    <text x="64" y="78" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
+          font-size="34" font-weight="600" fill="#E9EFF8">先读本地链路状态，必要时再探测</text>
+    <text x="64" y="114" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
+          font-size="20" fill="#8AA0BC">RustDesk 经中继转发时，即使底层链路直连，也会显示中转。</text>
+  </g>
+
+  <g id="step-1">
+    <rect x="64" y="140" width="330" height="180" rx="16" fill="#121C2E" stroke="#22304A" stroke-width="1.5"/>
+    <text x="88" y="178" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="15"
+          fill="#22D3EE">01</text>
+    <text x="118" y="178" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="19"
+          fill="#8AA0BC">每 2 秒</text>
+    <text x="88" y="216" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="19"
+          fill="#E9EFF8">tailscale status --json</text>
+    <text x="88" y="252" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="20"
+          fill="#4ADE80">CurAddr 非空 → 直连</text>
+    <text x="88" y="284" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="18"
+          fill="#6F8199">不发任何网络包</text>
+  </g>
+
+  <g id="arrow-1">
+    <path d="M 406 172 L 434 180 L 406 188" fill="none" stroke="#2F4463" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <g id="step-2">
+    <rect x="435" y="140" width="330" height="180" rx="16" fill="#121C2E" stroke="#22304A" stroke-width="1.5"/>
+    <text x="459" y="178" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="15"
+          fill="#22D3EE">02</text>
+    <text x="489" y="178" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="19"
+          fill="#8AA0BC">CurAddr 为空且活跃时</text>
+    <text x="459" y="216" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="19"
+          fill="#E9EFF8">tailscale ping --c 5</text>
+    <text x="459" y="252" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="20"
+          fill="#4ADE80">有直连端点 → 直连</text>
+    <text x="459" y="284" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="18"
+          fill="#6F8199">首包可能经 DERP，需复核</text>
+  </g>
+
+  <g id="arrow-2">
+    <path d="M 777 172 L 805 180 L 777 188" fill="none" stroke="#2F4463" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <g id="step-3">
+    <rect x="806" y="140" width="330" height="180" rx="16" fill="#121C2E" stroke="#22304A" stroke-width="1.5"/>
+    <text x="830" y="178" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="15"
+          fill="#22D3EE">03</text>
+    <text x="860" y="178" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="19"
+          fill="#8AA0BC">覆盖以上两步</text>
+    <text x="830" y="216" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="19"
+          fill="#E9EFF8">RustDesk :21117</text>
+    <text x="830" y="252" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="20"
+          fill="#FB923C">中继会话 → 中转</text>
+    <text x="830" y="284" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="18"
+          fill="#6F8199">经中继就不是直连</text>
+  </g>
+
+  <g id="idle-rule">
+    <rect x="64" y="356" width="1072" height="60" rx="14" fill="#0F1A2B" stroke="#1D2A40" stroke-width="1.5"/>
+    <circle cx="98" cy="386" r="5.6" fill="none" stroke="#8AA0BC" stroke-width="2.4"/>
+    <text x="122" y="393" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="20"
+          fill="#CFDCEC">自动跟随时，链路空闲不主动探测。固定目标或手动检测时会复核路径。</text>
+  </g>
+</svg>

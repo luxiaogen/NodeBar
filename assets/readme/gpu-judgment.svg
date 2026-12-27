@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="540" viewBox="0 0 1200 540"
+     role="img" aria-labelledby="gpuTitle gpuDesc">
+  <title id="gpuTitle">GPU 负载判定采用逐卡阈值</title>
+  <desc id="gpuDesc">有负载判定为「利用率 ≥ 30% 或 显存 ≥ 3 GB」，无负载判定为「利用率 ≤ 10% 且 显存 ≤ 2 GB」，
+  两者之间维持原判以形成滞回带。下方是程序内置演练的真实状态序列：前 8 帧利用率从 98% 降至 0% 但显存占着 7.0 GB，
+  判定始终保持「运行中」；显存回落到 1.2 GB 后，经过两帧「待定」，第 3 帧确认为「空闲」。</desc>
+
+  <rect width="1200" height="540" rx="26" fill="#0B1220"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="538.5" rx="25.25" fill="none" stroke="#1D2A40" stroke-width="1.5"/>
+
+  <g id="heading">
+    <text x="64" y="78" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
+          font-size="34" font-weight="600" fill="#E9EFF8">GPU 负载判定采用逐卡阈值</text>
+    <text x="64" y="114" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif"
+          font-size="20" fill="#8AA0BC">任意一张卡忙碌则整机忙碌，所有卡均空闲才计入空闲窗口。</text>
+  </g>
+
+  <g id="legend" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="18" fill="#CFDCEC">
+    <circle cx="903" cy="107" r="7" fill="#4ADE80"/>
+    <text x="918" y="114">空闲</text>
+    <circle cx="985" cy="107" r="7" fill="#8AA0BC"/>
+    <text x="1000" y="114">待定</text>
+    <circle cx="1067" cy="107" r="7" fill="#FB923C"/>
+    <text x="1082" y="114">运行中</text>
+  </g>
+
+  <g id="rule-busy">
+    <rect x="64" y="146" width="520" height="100" rx="16" fill="#121C2E" stroke="#22304A" stroke-width="1.5"/>
+    <text x="88" y="182" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17"
+          fill="#FB923C">任意一张卡 · busy</text>
+    <text x="88" y="220" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="22"
+          fill="#E9EFF8">利用率 ≥ 30%　或　显存 ≥ 3 GB</text>
+  </g>
+
+  <g id="rule-idle">
+    <rect x="616" y="146" width="520" height="100" rx="16" fill="#121C2E" stroke="#22304A" stroke-width="1.5"/>
+    <text x="640" y="182" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17"
+          fill="#4ADE80">每张卡都满足 · idle</text>
+    <text x="640" y="220" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="22"
+          fill="#E9EFF8">利用率 ≤ 10%　且　显存 ≤ 2 GB</text>
+  </g>
+
+  <text x="64" y="278" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="19"
+        fill="#8AA0BC">两者之间维持原判 —— 滞回带，避免在阈值附近来回跳。</text>
+  <text x="1136" y="296" text-anchor="end" font-family="ui-monospace, 'SF Mono', Menlo, monospace"
+        font-size="17" fill="#66799A">每帧 = 一次采样（默认 30 秒）</text>
+
+  <!-- 12 帧真实状态序列：演练 B（8 帧）+ 演练 C（4 帧） -->
+  <g id="frames-running">
+    <g>
+      <rect x="162" y="310" width="62" height="86" rx="10" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-width="2"/>
+      <text x="193" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">98%</text>
+      <text x="193" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">7.0G</text>
+    </g>
+    <g>
+      <rect x="236" y="310" width="62" height="86" rx="10" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-width="2"/>
+      <text x="267" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="267" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">7.0G</text>
+    </g>
+    <g>
+      <rect x="310" y="310" width="62" height="86" rx="10" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-width="2"/>
+      <text x="341" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="341" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">7.0G</text>
+    </g>
+    <g>
+      <rect x="384" y="310" width="62" height="86" rx="10" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-width="2"/>
+      <text x="415" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="415" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">7.0G</text>
+    </g>
+    <g>
+      <rect x="458" y="310" width="62" height="86" rx="10" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-width="2"/>
+      <text x="489" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="489" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">7.0G</text>
+    </g>
+    <g>
+      <rect x="532" y="310" width="62" height="86" rx="10" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-width="2"/>
+      <text x="563" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="563" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">7.0G</text>
+    </g>
+    <g>
+      <rect x="606" y="310" width="62" height="86" rx="10" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-width="2"/>
+      <text x="637" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="637" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">7.0G</text>
+    </g>
+    <g>
+      <rect x="680" y="310" width="62" height="86" rx="10" fill="#FB923C" fill-opacity="0.14" stroke="#FB923C" stroke-width="2"/>
+      <text x="711" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="711" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">7.0G</text>
+    </g>
+  </g>
+
+  <g id="frames-settling">
+    <g>
+      <rect x="754" y="310" width="62" height="86" rx="10" fill="#8AA0BC" fill-opacity="0.14" stroke="#8AA0BC" stroke-width="2"/>
+      <text x="785" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="785" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">1.2G</text>
+    </g>
+    <g>
+      <rect x="828" y="310" width="62" height="86" rx="10" fill="#8AA0BC" fill-opacity="0.14" stroke="#8AA0BC" stroke-width="2"/>
+      <text x="859" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="859" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">1.2G</text>
+    </g>
+    <g>
+      <rect x="902" y="310" width="62" height="86" rx="10" fill="#4ADE80" fill-opacity="0.14" stroke="#4ADE80" stroke-width="2"/>
+      <text x="933" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="933" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">1.2G</text>
+    </g>
+    <g>
+      <rect x="976" y="310" width="62" height="86" rx="10" fill="#4ADE80" fill-opacity="0.14" stroke="#4ADE80" stroke-width="2"/>
+      <text x="1007" y="344" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="18" fill="#E9EFF8">0%</text>
+      <text x="1007" y="374" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="17" fill="#B9C8DC">1.2G</text>
+    </g>
+  </g>
+
+  <g id="frame-states" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="17"
+     text-anchor="middle" fill="#B9C8DC">
+    <text x="193" y="422">运行中</text>
+    <text x="267" y="422">运行中</text>
+    <text x="341" y="422">运行中</text>
+    <text x="415" y="422">运行中</text>
+    <text x="489" y="422">运行中</text>
+    <text x="563" y="422">运行中</text>
+    <text x="637" y="422">运行中</text>
+    <text x="711" y="422">运行中</text>
+    <text x="785" y="422">待定</text>
+    <text x="859" y="422">待定</text>
+    <text x="933" y="422" fill="#4ADE80">空闲</text>
+    <text x="1007" y="422" fill="#4ADE80">空闲</text>
+  </g>
+
+  <g id="group-brackets" stroke="#2F4463" stroke-width="1.5" fill="none">
+    <path d="M 162 440 L 162 446 L 742 446 L 742 440"/>
+    <path d="M 754 440 L 754 446 L 1038 446 L 1038 440"/>
+  </g>
+
+  <g id="group-captions" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="19" fill="#8AA0BC">
+    <text x="162" y="476">演练 B · 显存 7.0 GB 一直占着</text>
+    <text x="754" y="476">演练 C · 显存回落到 1.2 GB</text>
+  </g>
+
+  <text x="64" y="514" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="20"
+        fill="#E9EFF8">实验结束后橙色在下一次采样即消失；「空闲」要连续 3 帧确认。</text>
+</svg>
