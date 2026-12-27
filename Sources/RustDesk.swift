@@ -11,9 +11,9 @@ enum RDSessionKind {
 
     var label: String {
         switch self {
-        case .direct: return "直连"
-        case .relay: return "中继"
-        case .idServer: return "ID 服务器"
+        case .direct: return L("直连")
+        case .relay: return L("中继")
+        case .idServer: return L("ID 服务器")
         }
     }
 }

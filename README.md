@@ -5,10 +5,13 @@
 在 macOS 菜单栏查看连接和训练负载。**圆点**表示 Tailscale 直连或中转，**圆环**表示每台主机的 NVIDIA GPU 负载。两者可独立使用。
 
 <p align="center">
-  <img src="./assets/readme/menubar-states.png" width="350" alt="浅色和深色菜单栏示例。直连延迟 12 ms，两台主机的 GPU 利用率分别为 99% 和 4%">
+  <a href="./assets/readme/menubar-states.png"><img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/menubar-states.png" width="264" align="middle" alt="菜单栏示例，直连延迟 12 ms，两台主机的 GPU 利用率为 99% 和 4%"></a>
+  <a href="./assets/readme/menu-rows.png"><img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/menu-rows.png" width="429" align="middle" alt="GPU 菜单示例，展示运行中、空闲、离线和采样异常"></a>
 </p>
 
 ## 安装
+
+也可以使用 [Homebrew Cask 安装与升级](./docs/homebrew.md)。
 
 适用于 **Apple Silicon · macOS 13+**。从 [Releases](https://github.com/luxiaogen/NodeBar/releases/latest) 下载同一版本的 arm64 ZIP 和 `.sha256` 文件，在下载目录校验。以下以 v1.0.0 为例。
 
@@ -22,8 +25,8 @@ shasum -a 256 -c \
 
 ## 开始监控
 
-- **链路**　登录 Tailscale，在「监控节点」选择自动跟随或固定节点。支持识别 RustDesk 会话和中继。[链路检测图](./assets/readme/link-probing.svg)
-- **GPU**　先确认能通过 SSH 免交互运行远端 `nvidia-smi`，再点「添加机器…」，填写显示名和 SSH 别名。全新安装不预设主机。[菜单示例](./assets/readme/menu-rows.png)
+- **链路**　登录 Tailscale，在「监控节点」选择自动跟随或固定节点。支持识别 RustDesk 会话和中继。
+- **GPU**　先确认能通过 SSH 免交互运行远端 `nvidia-smi`，再点「添加机器…」，填写显示名和 SSH 别名。全新安装不预设主机。
 - **暂停**　隐藏圆环仍会采样。要停止 SSH 采样和重连，请关闭「启用 GPU 后台监控」。
 
 ## 训练进程与归档
@@ -32,7 +35,16 @@ shasum -a 256 -c \
 
 在「偏好设置 → 通知与归档」打开**实验结束自动归档**（默认关闭），选择已有的本地目录或 Obsidian 文件夹并保存。每轮生成一份 Markdown 笔记，记录主机显示名、首次观测时间、确认结束时间、总耗时、整机峰值显存和显存占用最高的进程短名。写入失败只记日志。
 
-**结束按整机负载推断。** 运行后所有卡连续三次完整采样均空闲才会确认。断线、缺卡和采样失败会重置计数。共享主机上请结合训练日志判断任务结果。[逐卡判定图](./assets/readme/gpu-judgment.svg)
+**结束按整机负载推断。** 运行后所有卡连续三次完整采样均空闲才会确认。断线、缺卡和采样失败会重置计数。共享主机上请结合训练日志判断任务结果。
+
+<details>
+<summary>查看链路检测和 GPU 逐卡判定图</summary>
+
+[![Tailscale 链路检测和 RustDesk 中继判定](https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/link-probing.svg)](./assets/readme/link-probing.svg)
+
+[![GPU 逐卡阈值和连续三次空闲确认示例](https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/gpu-judgment.svg)](./assets/readme/gpu-judgment.svg)
+
+</details>
 
 ## 从源码构建
 

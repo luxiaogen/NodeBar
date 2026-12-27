@@ -8,7 +8,7 @@ struct GPUProcess {
     var menuLine: String {
         let short = name.count > 28 ? String(name.prefix(25)) + "…" : name
         let memory = memoryMiB < 1024 ? "\(memoryMiB) MiB" : "\(Format.gb(Double(memoryMiB))) GB"
-        return "\(short) · \(memory) · \(elapsed.map(Format.clock) ?? "时长未知")"
+        return "\(short) · \(memory) · \(elapsed.map(Format.clock) ?? L("时长未知"))"
     }
 
     // 进程以 PID 去重。同一进程在多张卡上的占用相加，不参与卡的负载判定。

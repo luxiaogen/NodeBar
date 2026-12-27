@@ -17,6 +17,9 @@ jobs:
       - name: Check tracked files for sensitive data
         run: ./scripts/check_sensitive.sh
 
+      - name: Check Homebrew cask syntax
+        run: ruby -c Casks/nodebar.rb
+
       - name: Run offline tests
         run: ./Tests/run.sh
 
@@ -37,6 +40,7 @@ jobs:
           plist="$app/Contents/Info.plist"
           codesign --verify --strict --verbose=2 "$app"
           plutil -lint "$plist"
+          plutil -lint "$app/Contents/Resources/en.lproj/Localizable.strings"
           test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = com.luxiaogen.nodebar
           test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = NodeBar
           test -x "$app/Contents/MacOS/NodeBar"

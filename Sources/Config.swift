@@ -60,7 +60,7 @@ enum SSHTerminal: String, CaseIterable {
     case kitty = "kitty"
     case terminal = "终端"
 
-    var displayName: String { self == .kitty ? "kitty" : "终端" }
+    var displayName: String { self == .kitty ? "kitty" : L("终端") }
 
     static func parse(_ text: String) -> SSHTerminal? {
         switch Settings.normalize(text) {
@@ -74,9 +74,9 @@ enum SSHTerminal: String, CaseIterable {
 /// 设置文件的一处问题，带行号，便于用户直接定位。
 struct SettingsIssue {
     var line: Int?
-    var message: String
+    let message: LocalizedMessage
 
-    var text: String { line.map { "第 \($0) 行：\(message)" } ?? message }
+    var text: String { line.map { L("第 %@ 行：%@", $0, message) } ?? message.description }
 }
 
 // MARK: - 设置存储
@@ -138,7 +138,7 @@ enum Settings {
         if let content = try? String(contentsOfFile: path, encoding: .utf8) {
             parsed = parse(content)
         } else {
-            parsed = (AppSettings(), [SettingsIssue(line: nil, message: "无法读取设置文件，已使用默认值")])
+            parsed = (AppSettings(), [SettingsIssue(line: nil, message: LocalizedMessage("无法读取设置文件，已使用默认值"))])
         }
         lock.lock()
         storage = parsed.0
@@ -459,7 +459,7 @@ enum Settings {
                 default:
                     if let label = hostLabel(fromSection: name) {
                         if label.isEmpty {
-                            issues.append(SettingsIssue(line: lineNo, message: "机器分组没有写显示名，例如 [机器：A]"))
+                            issues.append(SettingsIssue(line: lineNo, message: LocalizedMessage("机器分组没有写显示名，例如 [机器：A]")))
                             section = .unknown
                         } else {
                             hosts.append(GPUHost(label: label, ssh: ""))
@@ -467,7 +467,7 @@ enum Settings {
                             section = .host(hosts.count - 1)
                         }
                     } else {
-                        issues.append(SettingsIssue(line: lineNo, message: "不认识的分组「\(name)」，这一组的内容会被忽略"))
+                        issues.append(SettingsIssue(line: lineNo, message: LocalizedMessage("不认识的分组「%@」，这一组的内容会被忽略", name)))
                         section = .unknown
                     }
                 }
@@ -475,7 +475,7 @@ enum Settings {
             }
 
             guard let eq = line.firstIndex(where: { $0 == "=" || $0 == "＝" }) else {
-                issues.append(SettingsIssue(line: lineNo, message: "缺少「=」：\(line)"))
+                issues.append(SettingsIssue(line: lineNo, message: LocalizedMessage("缺少「=」：%@", line)))
                 continue
             }
             let rawKey = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
@@ -490,31 +490,31 @@ enum Settings {
             }
             let key = normalize(rawKey)
 
-            func bad(_ hint: String) {
-                issues.append(SettingsIssue(line: lineNo, message: "「\(rawKey)」的值「\(value)」无效，\(hint)，已用默认值"))
+            func bad(_ hint: LocalizedMessage) {
+                issues.append(SettingsIssue(line: lineNo, message: LocalizedMessage("「%@」的值「%@」无效，%@，已用默认值", rawKey, value, hint)))
             }
             func number(min: Double, max: Double = .greatestFiniteMagnitude, _ apply: (Double) -> Void) {
-                guard let n = parseNumber(value) else { return bad("应为数字") }
+                guard let n = parseNumber(value) else { return bad(LocalizedMessage("应为数字")) }
                 guard n >= min, n <= max else {
-                    return bad(max == .greatestFiniteMagnitude ? "应不小于 \(Int(min))" : "应在 \(Int(min))–\(Int(max)) 之间")
+                    return bad(max == .greatestFiniteMagnitude ? LocalizedMessage("应不小于 %@", Int(min)) : LocalizedMessage("应在 %@–%@ 之间", Int(min), Int(max)))
                 }
                 apply(n)
             }
             func flag(_ apply: (Bool) -> Void) {
-                guard let b = parseBool(value) else { return bad("应为「开」或「关」") }
+                guard let b = parseBool(value) else { return bad(LocalizedMessage("应为「开」或「关」")) }
                 apply(b)
             }
             func path(_ apply: (String) -> Void) {
-                guard !value.isEmpty else { return bad("不能为空") }
+                guard !value.isEmpty else { return bad(LocalizedMessage("不能为空")) }
                 apply(value)
             }
             func unknownKey() {
-                issues.append(SettingsIssue(line: lineNo, message: "不认识的设置项「\(rawKey)」"))
+                issues.append(SettingsIssue(line: lineNo, message: LocalizedMessage("不认识的设置项「%@」", rawKey)))
             }
 
             switch section {
             case .none:
-                issues.append(SettingsIssue(line: lineNo, message: "「\(rawKey)」不在任何分组下，已忽略"))
+                issues.append(SettingsIssue(line: lineNo, message: LocalizedMessage("「%@」不在任何分组下，已忽略", rawKey)))
             case .unknown:
                 continue
             case .paths:
@@ -527,7 +527,7 @@ enum Settings {
                 case "rustdesk配置目录": path { s.rustDeskConfigDir = $0 }
                 case "ssh命令", "ssh": path { s.sshPath = $0 }
                 case "ssh登录终端", "ssh终端", "终端":
-                    if let t = SSHTerminal.parse(value) { s.sshTerminal = t } else { bad("应为「kitty」或「终端」") }
+                    if let t = SSHTerminal.parse(value) { s.sshTerminal = t } else { bad(LocalizedMessage("应为「kitty」或「终端」")) }
                 case "kitty应用", "kitty": path { s.kittyApp = $0 }
                 case "命令搜索路径", "path": path { s.searchPath = $0 }
                 default: unknownKey()
@@ -579,15 +579,15 @@ enum Settings {
         var seen = Set<String>()
         for (index, host) in hosts.enumerated() {
             if host.ssh.isEmpty {
-                issues.append(SettingsIssue(line: hostLines[index], message: "机器「\(host.label)」没有写「SSH 目标」，已跳过"))
+                issues.append(SettingsIssue(line: hostLines[index], message: LocalizedMessage("机器「%@」没有写「SSH 目标」，已跳过", host.label)))
                 continue
             }
             if seen.contains(host.ssh) {
-                issues.append(SettingsIssue(line: hostLines[index], message: "SSH 目标「\(host.ssh)」重复，已跳过"))
+                issues.append(SettingsIssue(line: hostLines[index], message: LocalizedMessage("SSH 目标「%@」重复，已跳过", host.ssh)))
                 continue
             }
             if host.idleThreshold > host.busyThreshold {
-                issues.append(SettingsIssue(line: hostLines[index], message: "机器「\(host.label)」的空闲利用率大于忙碌利用率，判定会不稳定"))
+                issues.append(SettingsIssue(line: hostLines[index], message: LocalizedMessage("机器「%@」的空闲利用率大于忙碌利用率，判定会不稳定", host.label)))
             }
             seen.insert(host.ssh)
             s.configuredHosts.append(host)

@@ -26,6 +26,67 @@ func write(_ contents: String, _ file: String) {
     try! contents.write(toFile: file, atomically: true, encoding: .utf8)
 }
 
+check(AppLanguage.selection == .system, "fresh install follows the system")
+check(AppLanguage.system.resolve(["zh-Hans-CN"]) == .chinese &&
+      AppLanguage.system.resolve(["zh-Hant-TW"]) == .chinese &&
+      AppLanguage.system.resolve(["fr-FR", "en-US"]) == .english &&
+      AppLanguage.system.resolve(["ja-JP"]) == .english &&
+      AppLanguage.system.resolve([]) == .english, "preferred language matching and fallback")
+check(AppLanguage.english.resolve(["zh-CN"]) == .english &&
+      AppLanguage.chinese.resolve(["en-GB"]) == .chinese, "manual language overrides system")
+let localizedStatus = GPUHostStatus(host: GPUHost(label: "Lab", ssh: "demo"), load: .running,
+                                    cards: [GPUCard(index: 0, name: "A", util: 87, memUsed: 1024, memTotal: 4096)])
+let now = Date()
+let rawSettings = Settings.render(AppSettings())
+let pendingIssue = Settings.parse("[GPU]\n采样间隔 = bad").1.first!
+guard case let .failure(pendingProbe) = GPUProbe.sample("") else { fatalError("expected a failed probe") }
+let linkStates: [LinkState] = [.direct(endpoint: "demo", ms: 12), .relay(region: "lab", ms: 34),
+                              .probing, .idle, .notInstalled, .noPeers, .unavailable("test")]
+let prefs = PreferencesModel()
+prefs.draft.archiveEnabled = true
+prefs.language = .english
+check(AppLanguage.selection == .english && PreferencesModel().language == .english, "manual choice persists")
+check(prefs.isDirty && prefs.draft.archiveEnabled && prefs.validationErrors.first == "Choose an archive folder.",
+      "switching language preserves unsaved preferences")
+check(pendingIssue.text.contains("Line 2") && pendingIssue.text.contains("number"), "cached configuration warning updates")
+check(pendingProbe.description == "nvidia-smi returned no usable data", "cached probe error in English")
+check(AppLanguage.allCases.map(\.label) == ["System Default", "简体中文", "English"], "language choices")
+check(linkStates.map { AppDelegate.badge(for: $0).text } ==
+      ["Direct", "Relay", "Checking", "Standby", "Not installed", "No peers", "Unknown"], "English link states")
+check(linkStates.map { AppDelegate.latency(of: $0) } == [12, 34, nil, nil, nil, nil, nil], "latency by link state")
+let invalidSettings = Settings.parse("""
+[GPU]
+启用监控 = invalid
+SSH 超时 = 121
+采样间隔 = 0
+[机器：Lab 100% %@]
+""").1.map(\.text)
+check(invalidSettings.count == 4 && invalidSettings[0].contains("on") &&
+      invalidSettings[1].contains("2–120") && invalidSettings[2].contains("Minimum value: 5") &&
+      invalidSettings[3].contains("Lab 100% %@"), "validation templates preserve arbitrary user text")
+check(GPUProcess(name: "train.py", memoryMiB: 512, elapsed: nil).menuLine == "train.py · 512 MiB · Unknown runtime",
+      "English process without a runtime")
+check([GPULoad.unknown, .running, .idle, .offline, .failed].map(\.label) ==
+      ["Pending", "Running", "Idle", "Offline", "Error"], "English GPU states")
+check(AppDelegate.gpuMenuLine(localizedStatus).contains("Running") && SSHTerminal.terminal.displayName == "Terminal",
+      "English GPU menu and terminal")
+check(Format.duration(10) == "<1 min" && Format.duration(3600) == "1 hr" &&
+      Format.duration(3660) == "1 hr 1 min" && Format.duration(90000) == "1 d 1 hr", "English duration")
+check([0, 10, 61, 3600].map { Format.ago(now.addingTimeInterval(-$0), now: now) } ==
+      ["just now", "10 sec ago", "1 min ago", "1 hr ago"], "English relative time")
+check(Settings.render(AppSettings()) == rawSettings && SSHTerminal.terminal.rawValue == "终端",
+      "display language does not alter file format")
+prefs.language = .chinese
+check(pendingProbe.description == "nvidia-smi 未返回可用数据" &&
+      AppDelegate.badge(for: linkStates[0]).text == "直连", "cached error and link badge switch to Chinese")
+check(pendingIssue.text.contains("第 2 行") && pendingIssue.text.contains("数字") &&
+      AppDelegate.gpuMenuLine(localizedStatus).contains("运行中"), "Chinese warnings and GPU menu")
+check(Format.duration(60) == "1 分钟" && Format.ago(now, now: now) == "刚刚", "Chinese time formats")
+check(SSHTerminal.terminal.displayName == "终端" && prefs.validationErrors.first == "请选择实验归档目录",
+      "Chinese preferences and terminal")
+prefs.language = .system
+check(AppLanguage.selection == .system, "switch back to follow system")
+
 Settings.load()
 check(Settings.current.hosts.isEmpty && Settings.current.sshTerminal == .terminal, "empty start and Terminal")
 check(Settings.path.hasSuffix("/NodeBar/设置.txt"), "NodeBar settings directory")

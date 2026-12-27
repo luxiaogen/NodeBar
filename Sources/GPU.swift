@@ -71,11 +71,11 @@ enum GPULoad {
 
     var label: String {
         switch self {
-        case .unknown: return "待定"
-        case .running: return "运行中"
-        case .idle: return "空闲"
-        case .offline: return "离线"
-        case .failed: return "异常"
+        case .unknown: return L("待定")
+        case .running: return L("运行中")
+        case .idle: return L("空闲")
+        case .offline: return L("离线")
+        case .failed: return L("异常")
         }
     }
 }
@@ -85,7 +85,7 @@ struct GPUHostStatus {
     var load: GPULoad = .unknown
     var cards: [GPUCard] = []
     var processes: [GPUProcess] = []
-    var detail: String = ""
+    var detail = LocalizedMessage("")
     var updatedAt: Date?
     /// 本轮实验的开始时间：进入「运行中」时记下，确认「空闲」时清空。
     /// 「待定」与短暂离线不清空——它们不代表实验结束。
@@ -131,8 +131,8 @@ enum RingMetric: String {
 enum GPUProbeResult {
     case ok([GPUCard], processes: [GPUProcess] = [], newWindow: Bool = false)
     /// SSH 层就不可达。附带原因，不要把 ssh 的真实报错丢掉。
-    case offline(String)
-    case failure(String)
+    case offline(LocalizedMessage)
+    case failure(LocalizedMessage)
 }
 
 enum GPUProbe {
@@ -178,7 +178,7 @@ enum GPUProbe {
     static func sample(_ text: String, newWindow: Bool = false) -> GPUProbeResult {
         let parts = text.components(separatedBy: "\n@processes")
         let cards = parse(parts[0])
-        guard !cards.isEmpty else { return .failure("nvidia-smi 未返回可用数据") }
+        guard !cards.isEmpty else { return .failure(LocalizedMessage("nvidia-smi 未返回可用数据")) }
         let processes = parts.count == 2 ? GPUProcess.parse(parts[1]) : []
         return .ok(cards, processes: processes, newWindow: newWindow)
     }
@@ -215,7 +215,7 @@ enum GPUProbe {
             if let marker = result.out.range(of: "\n@processes") {
                 return sample(String(result.out[..<marker.lowerBound]))
             }
-            return .offline("连接超时（\(Int(timeout))s）")
+            return .offline(LocalizedMessage("连接超时（%@s）", Int(timeout)))
         }
 
         // ssh 自身失败时，真正有用的信息是 stderr 的最后一行（如无法解析主机名）。
@@ -225,10 +225,10 @@ enum GPUProbe {
             .last(where: { !$0.isEmpty }) ?? ""
 
         if result.status == 255 {
-            return .offline(lastErrorLine.isEmpty ? "ssh 退出码 255" : lastErrorLine)
+            return .offline(lastErrorLine.isEmpty ? LocalizedMessage("ssh 退出码 255") : LocalizedMessage("%@", lastErrorLine))
         }
         guard result.status == 0 else {
-            return .failure(lastErrorLine.isEmpty ? "ssh 退出码 \(result.status)" : lastErrorLine)
+            return .failure(lastErrorLine.isEmpty ? LocalizedMessage("ssh 退出码 %@", result.status) : LocalizedMessage("%@", lastErrorLine))
         }
 
         return sample(result.out)
@@ -404,7 +404,7 @@ final class GPUStream {
     private func session() -> Outcome {
         let sshPath = settings.resolvedSSHPath
         guard FileManager.default.isExecutableFile(atPath: sshPath) else {
-            return Outcome(hadData: false, result: .failure("找不到 ssh：\(sshPath)"))
+            return Outcome(hadData: false, result: .failure(LocalizedMessage("找不到 ssh：%@", sshPath)))
         }
         let connectTimeout = max(2, Int(settings.sshTimeout) - 2)
         let process = Process()
@@ -430,12 +430,12 @@ final class GPUStream {
         process.environment = Shell.environment
 
         lock.lock()
-        if stopped { lock.unlock(); return Outcome(hadData: false, result: .failure("已停止")) }
+        if stopped { lock.unlock(); return Outcome(hadData: false, result: .failure(LocalizedMessage("已停止"))) }
         do {
             try process.run()
         } catch {
             lock.unlock()
-            return Outcome(hadData: false, result: .failure("\(error.localizedDescription)"))
+            return Outcome(hadData: false, result: .failure(LocalizedMessage("%@", error.localizedDescription)))
         }
         self.process = process
         _connects += 1
@@ -479,10 +479,10 @@ final class GPUStream {
             }
             if ready == 0 {
                 if !hadData, Date().timeIntervalSince(started) > firstDeadline {
-                    return Outcome(hadData: false, result: .offline("连接超时（\(Int(firstDeadline))s）"))
+                    return Outcome(hadData: false, result: .offline(LocalizedMessage("连接超时（%@s）", Int(firstDeadline))))
                 }
                 if hadData, Date().timeIntervalSince(lastData) > stallLimit {
-                    return Outcome(hadData: true, result: .offline("超过 \(Int(stallLimit))s 没有收到数据"))
+                    return Outcome(hadData: true, result: .offline(LocalizedMessage("超过 %@s 没有收到数据", Int(stallLimit))))
                 }
                 continue
             }
@@ -517,7 +517,7 @@ final class GPUStream {
             }
         }
         if process.isRunning, !Shell.waitForExit(process, timeout: 2) {
-            return Outcome(hadData: hadData, result: .offline("连接无响应"))
+            return Outcome(hadData: hadData, result: .offline(LocalizedMessage("连接无响应")))
         }
         let status = process.isRunning ? -9 : process.terminationStatus
         let lastError = String(decoding: errBuffer, as: UTF8.self)
@@ -525,12 +525,12 @@ final class GPUStream {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .last(where: { !$0.isEmpty }) ?? ""
         if status == 255 {
-            return Outcome(hadData: hadData, result: .offline(lastError.isEmpty ? "ssh 退出码 255" : lastError))
+            return Outcome(hadData: hadData, result: .offline(lastError.isEmpty ? LocalizedMessage("ssh 退出码 255") : LocalizedMessage("%@", lastError)))
         }
         if status == 127 {
-            return Outcome(hadData: hadData, result: .failure("远端找不到 \(host.nvidiaSmiCommand)"))
+            return Outcome(hadData: hadData, result: .failure(LocalizedMessage("远端找不到 %@", host.nvidiaSmiCommand)))
         }
-        return Outcome(hadData: hadData, result: .failure(lastError.isEmpty ? "采样连接退出（退出码 \(status)）" : lastError))
+        return Outcome(hadData: hadData, result: .failure(lastError.isEmpty ? LocalizedMessage("采样连接退出（退出码 %@）", status) : LocalizedMessage("%@", lastError)))
     }
 }
 
@@ -797,7 +797,7 @@ final class GPUWatcher {
             var status = GPUHostStatus(host: host)
             status.experiment = old?.experiment
 
-            switch results[host.ssh] ?? .offline("无结果") {
+            switch results[host.ssh] ?? .offline(LocalizedMessage("无结果")) {
             case .ok(let cards, let processes, let newWindow):
                 status.cards = cards
                 status.updatedAt = now
@@ -806,7 +806,7 @@ final class GPUWatcher {
                 if recovering { judge.reset() }
                 status.load = judge.next(cards: cards, previous: recovering ? .unknown : previous, host: host)
                 if status.load == .failed {
-                    status.detail = "GPU 数据不完整或卡号重复"
+                    status.detail = LocalizedMessage("GPU 数据不完整或卡号重复")
                 } else {
                     status.processes = processes
                 }
@@ -844,7 +844,7 @@ final class GPUWatcher {
                 offlineStreaks[host.ssh] = streak
                 if streak >= GPUWatcher.offlineNotifyStreak, !offlineNotified.contains(host.ssh) {
                     offlineNotified.insert(host.ssh)
-                    events.append(.hostOffline(label: host.label, reason: status.detail))
+                    events.append(.hostOffline(label: host.label, reason: status.detail.description))
                 }
             } else {
                 offlineStreaks[host.ssh] = 0
@@ -892,17 +892,17 @@ final class GPUWatcher {
     /// 便于在没有 GUI、无法截图的情况下排查「明明可达却显示离线」。
     private func recordDiagnostics() {
         var lines = [Diagnostics.gpu(settings: settings, statuses: statuses)]
-        lines.append("间隔=\(Int(currentInterval))s 降频=\(slowMode)")
+        lines.append(L("间隔=%@s 降频=%@", Int(currentInterval), slowMode))
         for (index, status) in statuses.enumerated() {
             if let connects = streams[status.host.ssh]?.connects {
-                lines.append("主机 \(index + 1) 建连=\(connects)")
+                lines.append(L("主机 %@ 建连=%@", index + 1, connects))
             }
         }
         // 时间戳放在比较之外：内容不变时不必每轮都写偏好。
         let body = lines.joined(separator: "\n")
         if UserDefaults.standard.string(forKey: "gpuDiagnosticsBody") != body {
             UserDefaults.standard.set(body, forKey: "gpuDiagnosticsBody")
-            UserDefaults.standard.set("时间 \(Date())\n" + body, forKey: "gpuDiagnostics")
+            UserDefaults.standard.set(L("时间 %@\n", Date()) + body, forKey: "gpuDiagnostics")
         }
     }
 
@@ -919,14 +919,15 @@ enum Diagnostics {
     static func gpu(settings: AppSettings, statuses: [GPUHostStatus]) -> String {
         let fds = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
         let ssh = FileManager.default.isExecutableFile(atPath: settings.resolvedSSHPath)
-        var lines = ["SSH 可用=\(ssh) FD=\(fds) Shell未收尾=\(Shell.outstanding)"]
+        var lines = [L("SSH 可用=%@ FD=%@ Shell未收尾=%@", ssh, fds, Shell.outstanding)]
         if settings.gpuMonitoring {
-            lines.append("GPU 模式=\(settings.gpuKeepAlive ? "常驻连接" : "每次新连接") 主机数=\(settings.hosts.count)")
+            let mode = settings.gpuKeepAlive ? L("常驻连接") : L("每次新连接")
+            lines.append(L("GPU 模式=%@ 主机数=%@", mode, settings.hosts.count))
             for (index, status) in statuses.enumerated() {
-                lines.append("主机 \(index + 1) \(status.load.label)")
+                lines.append(L("主机 %@ %@", index + 1, status.load.label))
             }
         } else {
-            lines.append("GPU 已暂停")
+            lines.append(L("GPU 已暂停"))
         }
         return lines.joined(separator: "\n")
     }
@@ -935,8 +936,8 @@ enum Diagnostics {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         return [
             "NodeBar \(version)",
-            "设置问题数=\(Settings.issues.count)",
-            "Tailscale 可用=\(Tailscale.binary != nil) 链路=\(snapshot.state.kind)",
+            L("设置问题数=%@", Settings.issues.count),
+            L("Tailscale 可用=%@ 链路=%@", Tailscale.binary != nil, snapshot.state.kind),
             gpu(settings: Settings.current, statuses: statuses),
         ].joined(separator: "\n")
     }

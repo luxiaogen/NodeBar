@@ -5,10 +5,13 @@
 Monitor remote connections and NVIDIA GPU activity from the macOS menu bar. The **dot** shows whether Tailscale is direct or relayed. Each **ring** shows one host’s GPU load. Either monitor works on its own.
 
 <p align="center">
-  <img src="./assets/readme/menubar-states.png" width="350" alt="Light and dark menu bars showing a direct connection at 12 ms and two hosts at 99% and 4% GPU utilization">
+  <a href="./assets/readme/menubar-states.png"><img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/menubar-states.png" width="264" align="middle" alt="Menu bar showing a 12 ms direct connection and two GPUs at 99% and 4% utilization"></a>
+  <a href="./assets/readme/menu-rows.png"><img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/menu-rows.png" width="429" align="middle" alt="GPU menu showing running, idle, offline and failed samples"></a>
 </p>
 
 ## Install
+
+You can also [install and update with Homebrew Cask](./docs/homebrew.md).
 
 **Apple Silicon · macOS 13+**. Download the arm64 ZIP and matching `.sha256` file from [Releases](https://github.com/luxiaogen/NodeBar/releases/latest). Verify them in your download folder, replacing v1.0.0 with the downloaded version.
 
@@ -22,7 +25,7 @@ After you see `OK`, unzip and move `NodeBar.app` to Applications. The app is ad 
 
 ## Start monitoring
 
-The app currently uses Chinese labels.
+Starting with v1.2, NodeBar follows your system language. Choose English or Simplified Chinese in Preferences → Language. The Chinese labels below also apply to v1.1.
 
 - **Connection** — Sign in to Tailscale, then select automatic tracking or pin a peer under 监控节点. NodeBar also detects RustDesk sessions and relays.
 - **GPU** — Check that you can run `nvidia-smi` over non-interactive SSH. Click 添加机器… and enter a display name and SSH alias. Fresh installs have no preset hosts.
@@ -35,6 +38,15 @@ The app currently uses Chinese labels.
 To save one Markdown note per run, enable 实验结束自动归档 under 偏好设置 → 通知与归档, select an existing folder or Obsidian vault and save. This is off by default. Notes include the host alias, first observed start, confirmed end, elapsed time, peak total GPU memory and the short name of the process with the highest GPU memory use. Write failures only go to the log.
 
 **Completion is inferred per host.** After a busy reading, every GPU must be idle for three consecutive complete samples. Disconnects, missing cards and failed samples reset the count. On shared hosts, check your training logs for the actual outcome.
+
+<details>
+<summary>View connection and per-GPU monitoring diagrams (Chinese)</summary>
+
+[![Tailscale connection checks and RustDesk relay detection](https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/link-probing.svg)](./assets/readme/link-probing.svg)
+
+[![Per-GPU thresholds and three consecutive idle samples](https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/gpu-judgment.svg)](./assets/readme/gpu-judgment.svg)
+
+</details>
 
 ## Build from source
 

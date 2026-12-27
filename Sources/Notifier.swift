@@ -15,7 +15,7 @@ enum Notifier {
 
     static func post(title: String, body: String) {
         guard available else {
-            print("[通知] \(title)：\(body)")
+            print(L("[通知] %@：%@", title, body))
             return
         }
         let content = UNMutableNotificationContent()
@@ -31,20 +31,20 @@ enum Format {
     /// 时长：`2 小时 13 分` / `5 分钟` / `不到 1 分钟`。
     static func duration(_ seconds: TimeInterval) -> String {
         let minutes = Int(seconds / 60)
-        if minutes < 1 { return "不到 1 分钟" }
-        if minutes < 60 { return "\(minutes) 分钟" }
+        if minutes < 1 { return L("不到 1 分钟") }
+        if minutes < 60 { return L("%@ 分钟", minutes) }
         let hours = minutes / 60
-        if hours < 24 { return minutes % 60 == 0 ? "\(hours) 小时" : "\(hours) 小时 \(minutes % 60) 分" }
-        return "\(hours / 24) 天 \(hours % 24) 小时"
+        if hours < 24 { return minutes % 60 == 0 ? L("%@ 小时", hours) : L("%@ 小时 %@ 分", hours, minutes % 60) }
+        return L("%@ 天 %@ 小时", hours / 24, hours % 24)
     }
 
     /// 相对时间：`刚刚` / `12 秒前` / `3 分钟前`。
     static func ago(_ date: Date, now: Date = Date()) -> String {
         let seconds = Int(now.timeIntervalSince(date))
-        if seconds < 3 { return "刚刚" }
-        if seconds < 60 { return "\(seconds) 秒前" }
-        if seconds < 3600 { return "\(seconds / 60) 分钟前" }
-        return "\(seconds / 3600) 小时前"
+        if seconds < 3 { return L("刚刚") }
+        if seconds < 60 { return L("%@ 秒前", seconds) }
+        if seconds < 3600 { return L("%@ 分钟前", seconds / 60) }
+        return L("%@ 小时前", seconds / 3600)
     }
 
     static func gb(_ mib: Double) -> String { String(format: "%.1f", mib / 1024) }
