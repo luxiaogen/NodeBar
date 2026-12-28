@@ -1,6 +1,6 @@
 cask "nodebar" do
-  version "1.2.1"
-  sha256 "88669cd1528b7e8a69a96c31ad03d2ad669a355db954574c1b27482ee933ab50"
+  version "1.3.0"
+  sha256 "b645e97f0c46e428127876f496d6d53a18640275f52a7e957021287d4decc816"
 
   url "https://github.com/luxiaogen/NodeBar/releases/download/v#{version}/NodeBar-v#{version}-arm64.zip"
   name "NodeBar"
