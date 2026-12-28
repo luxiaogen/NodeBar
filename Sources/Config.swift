@@ -118,6 +118,12 @@ enum Settings {
         NSString(string: "~/Library/Application Support/LinkStatus").expandingTildeInPath
     }
 
+    /// 在 load() 创建设置文件前判断。只用链路、没有 GPU 机器的老用户也已有设置文件。
+    static var needsFirstRunGuide: Bool {
+        let files = [path, legacyDirectory + "/设置.txt", legacyDirectory + "/gpu-hosts.json"]
+        return !files.contains { FileManager.default.fileExists(atPath: $0) }
+    }
+
     static func migratePreferences(from old: UserDefaults, to new: UserDefaults) {
         guard !new.bool(forKey: "preferencesMigrated") else { return }
         for key in ["iconOnly", "showLatency", "showGPU", "compact", "ringMetric", "autoProbe", "pinnedPeer"]

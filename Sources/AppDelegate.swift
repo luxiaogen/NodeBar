@@ -21,6 +21,7 @@ enum MenuTrace {
 // MARK: - 应用
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
+    var showGuideOnLaunch = false
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
     let monitor = LinkMonitor()
@@ -135,6 +136,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             self?.monitor.probeNow()
         }
         renderStatusItem()
+        if showGuideOnLaunch {
+            PreferencesWindowController.shared.show(tab: .guide)
+        }
     }
 
     @objc private func systemLocaleChanged() {

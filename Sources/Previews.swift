@@ -8,11 +8,12 @@ func runPreferencesPreview() {
     let controller = PreferencesWindowController.shared
     guard let window = controller.window else { return }
     window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
-    let tabs: [(PreferencesTab, String)] = [(.machines, "machines"), (.link, "link"), (.notify, "notify"), (.paths, "paths")]
+    let tabs: [(PreferencesTab, String)] = [(.guide, "guide"), (.machines, "machines"), (.link, "link"), (.notify, "notify"), (.paths, "paths")]
     for (tab, name) in tabs {
-        PreferencesView.requestedTab = tab
-        window.contentViewController = NSHostingController(rootView: PreferencesView(model: PreferencesModel()))
-        window.setContentSize(NSSize(width: 660, height: 574))
+        let model = PreferencesModel()
+        model.tab = tab
+        window.contentViewController = NSHostingController(rootView: PreferencesView(model: model))
+        window.setContentSize(NSSize(width: 760, height: 570))
         window.orderFront(nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }

@@ -13,6 +13,7 @@ private extension GPUHost {
 }
 
 final class PreferencesModel: ObservableObject {
+    @Published var tab: PreferencesTab = .machines
     @Published var language = AppLanguage.selection {
         didSet { AppLanguage.selection = language }
     }
@@ -85,6 +86,22 @@ final class PreferencesModel: ObservableObject {
         draft = defaults
     }
 
+    func openGPUSetup() {
+        guard draft.gpuMonitoring else { tab = .link; return }
+        if draft.configuredHosts.isEmpty { addHost() }
+        tab = .machines
+    }
+
+    // 切页或还原后，SwiftUI 可能仍会读取正在消失的编辑器。按身份绑定，避免持有过期下标。
+    func binding(for host: GPUHost) -> Binding<GPUHost> {
+        Binding(get: {
+            self.draft.configuredHosts.first { $0.id == host.id } ?? host
+        }, set: { edited in
+            guard let index = self.draft.configuredHosts.firstIndex(where: { $0.id == host.id }) else { return }
+            self.draft.configuredHosts[index] = edited
+        })
+    }
+
     func addHost() {
         let host = GPUHost(label: L("新机器"), ssh: "")
         draft.configuredHosts.append(host)
@@ -154,7 +171,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
     /// 菜单栏程序没有 Dock 图标，打开窗口时临时切成普通应用，否则窗口可能跑到其它应用后面、⌘Tab 也找不到。
     func show(tab: PreferencesTab? = nil) {
-        if let tab { model.objectWillChange.send(); PreferencesView.requestedTab = tab }
+        if let tab { model.tab = tab }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
@@ -190,18 +207,19 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 // MARK: - 视图
 
 enum PreferencesTab: Hashable {
-    case machines, link, notify, paths
+    case guide, machines, link, notify, paths
 }
 
 struct PreferencesView: View {
     @ObservedObject var model: PreferencesModel
-    @State private var tab: PreferencesTab = .machines
-    static var requestedTab: PreferencesTab?
 
     var body: some View {
         VStack(spacing: 0) {
             if !model.issues.isEmpty { issuesBanner }
-            TabView(selection: $tab) {
+            TabView(selection: $model.tab) {
+                GuidePane(model: model)
+                    .tabItem { Label(L("上手指南"), systemImage: "book") }
+                    .tag(PreferencesTab.guide)
                 MachinesPane(model: model)
                     .tabItem { Label(L("GPU 机器"), systemImage: "cpu") }
                     .tag(PreferencesTab.machines)
@@ -220,9 +238,6 @@ struct PreferencesView: View {
             footer
         }
         .environment(\.locale, Locale(identifier: AppLanguage.current.rawValue))
-        .onAppear {
-            if let requested = PreferencesView.requestedTab { tab = requested; PreferencesView.requestedTab = nil }
-        }
     }
 
     private var issuesBanner: some View {
@@ -373,7 +388,7 @@ private struct MachinesPane: View {
             Divider()
 
             if let index {
-                HostEditor(host: $model.draft.configuredHosts[index])
+                HostEditor(host: model.binding(for: hosts[index]))
                     .id(hosts[index].id)
             } else {
                 VStack(spacing: 12) {
@@ -382,6 +397,7 @@ private struct MachinesPane: View {
                         .font(.headline)
                     if hosts.isEmpty {
                         Button(L("添加机器")) { model.addHost() }.buttonStyle(.borderedProminent)
+                        Button(L("上手指南")) { model.tab = .guide }.buttonStyle(.link)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

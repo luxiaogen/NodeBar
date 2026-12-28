@@ -111,9 +111,42 @@ check(!prefs.isDirty && prefs.selectedHost == nil && AppLanguage.selection == .e
 prefs.language = .system
 check(AppLanguage.selection == .system, "switch back to follow system")
 
+check(Settings.needsFirstRunGuide, "new installation starts with the guide")
 Settings.load()
+check(!Settings.needsFirstRunGuide, "returning link-only users do not get a welcome window")
 check(Settings.current.hosts.isEmpty && Settings.current.sshTerminal == .terminal, "empty start and Terminal")
 check(Settings.path.hasSuffix("/NodeBar/设置.txt"), "NodeBar settings directory")
+let guide = PreferencesModel()
+guide.tab = .guide
+check(!guide.isDirty && guide.draft.configuredHosts.isEmpty, "opening the guide creates no example hosts")
+guide.openGPUSetup()
+check(guide.tab == .machines && guide.draft.configuredHosts.count == 1 &&
+      guide.draft.configuredHosts[0].ssh.isEmpty && Settings.current.hosts.isEmpty,
+      "guide adds the first host only to the draft")
+let firstHost = guide.selectedHost
+let hostEditor = guide.binding(for: guide.draft.configuredHosts[0])
+guide.draft.configuredHosts[0].ssh = "lab"
+guide.tab = .guide
+guide.language = .english
+check(guide.tab == .guide && L("上手指南") == "Guide", "guide stays open when switching languages")
+guide.openGPUSetup()
+check(guide.selectedHost == firstHost && guide.draft.configuredHosts.map(\.ssh) == ["lab"],
+      "revisiting the guide preserves the edited host without duplicates")
+guide.language = .system
+guide.addHost()
+guide.moveSelectedHost(by: -1)
+hostEditor.wrappedValue.label = "Lab"
+check(guide.draft.configuredHosts[1].label == "Lab" && guide.draft.configuredHosts[1].ssh == "lab",
+      "editor follows its host across reordering")
+guide.revert()
+hostEditor.wrappedValue.ssh = "stale"
+check(hostEditor.wrappedValue.id == firstHost && guide.draft.configuredHosts.isEmpty,
+      "a disappearing editor can finish rendering after revert without restoring a deleted host")
+guide.draft.gpuMonitoring = false
+guide.openGPUSetup()
+check(guide.tab == .link && !guide.draft.gpuMonitoring && guide.draft.configuredHosts.isEmpty,
+      "paused sampling routes to the switch without enabling it")
+guide.revert()
 let legacy = home + "/Library/Application Support/LinkStatus"
 try fm.createDirectory(atPath: legacy, withIntermediateDirectories: true)
 let original = """
@@ -129,6 +162,7 @@ SSH 目标 = off-host
 """
 write(original, legacy + "/设置.txt")
 try fm.removeItem(atPath: Settings.path)
+check(!Settings.needsFirstRunGuide, "existing LinkStatus settings skip first-run guidance")
 Settings.load()
 let migrated = Settings.current
 check(migrated.hosts.map(\.ssh) == ["old-alias"] && migrated.configuredHosts.count == 2 &&
@@ -140,6 +174,7 @@ check(!Settings.current.gpuMonitoring && Settings.current.hosts.isEmpty, "existi
 try fm.removeItem(atPath: Settings.path)
 try fm.removeItem(atPath: legacy + "/设置.txt")
 write(#"{"hosts":[{"label":"Test","ssh":"sample"}],"intervalSeconds":40}"#, legacy + "/gpu-hosts.json")
+check(!Settings.needsFirstRunGuide, "legacy GPU migration skips first-run guidance")
 Settings.load()
 check(Settings.current.hosts.first?.ssh == "sample" && Settings.current.gpuInterval == 40 &&
       fm.fileExists(atPath: legacy + "/gpu-hosts.json"), "legacy JSON without rewriting original")

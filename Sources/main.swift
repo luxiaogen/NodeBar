@@ -1,7 +1,9 @@
 import Cocoa
 
 // 纯示例渲染无需读取或迁移真实主机。
-if !CommandLine.arguments.contains("--title-preview") { Settings.load() }
+let titlePreview = CommandLine.arguments.contains("--title-preview")
+let showGuide = !titlePreview && Settings.needsFirstRunGuide
+if !titlePreview { Settings.load() }
 
 if CommandLine.arguments.contains("--prefs-preview") {
     runPreferencesPreview()
@@ -24,7 +26,7 @@ if CommandLine.arguments.contains("--gpu") {
     exit(0)
 }
 
-if CommandLine.arguments.contains("--title-preview") {
+if titlePreview {
     runTitlePreview()
     exit(0)
 }
@@ -51,6 +53,7 @@ if let old = UserDefaults(suiteName: "com.luxiaogen.linkstatus") {
 }
 let application = NSApplication.shared
 let appDelegate = AppDelegate()
+appDelegate.showGuideOnLaunch = showGuide
 application.delegate = appDelegate
 application.setActivationPolicy(.accessory)
 application.run()

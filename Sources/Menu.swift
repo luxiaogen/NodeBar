@@ -160,12 +160,12 @@ extension AppDelegate {
         building.addItem(actionItem(L("启用 GPU 后台监控"), #selector(toggleMonitoring), on: enabled))
         if !enabled {
             building.addItem(AppDelegate.detailItem(L("已暂停，SSH 采样已停止")))
-            building.addItem(actionItem(L("管理机器…"), #selector(openPreferences), symbol: "gearshape"))
+            building.addItem(actionItem(L("管理机器…"), #selector(openMachines), symbol: "gearshape"))
             return
         }
         if Settings.current.hosts.isEmpty {
             building.addItem(AppDelegate.detailItem(L("还没有要监控的机器")))
-            building.addItem(actionItem(L("添加机器…"), #selector(openPreferences), symbol: "plus"))
+            building.addItem(actionItem(L("添加机器…"), #selector(openMachines), symbol: "plus"))
             return
         }
         if gpuStatuses.isEmpty {
@@ -344,6 +344,7 @@ extension AppDelegate {
         let sub = NSMenu()
         sub.autoenablesItems = false
         sub.addItem(actionItem(L("偏好设置…"), #selector(openPreferences), symbol: "slider.horizontal.3", key: ","))
+        sub.addItem(actionItem(L("上手指南…"), #selector(openGuide), symbol: "book"))
         sub.addItem(.separator())
         sub.addItem(actionItem(L("用文本编辑打开设置文件"), #selector(openSettingsFile), symbol: "square.and.pencil"))
         sub.addItem(actionItem(L("在 Finder 中显示"), #selector(revealSettingsFile), symbol: "folder"))
@@ -395,6 +396,8 @@ extension AppDelegate {
     }
 
     @objc private func openPreferences() { PreferencesWindowController.shared.show() }
+    @objc private func openGuide() { PreferencesWindowController.shared.show(tab: .guide) }
+    @objc private func openMachines() { PreferencesWindowController.shared.show(tab: .machines) }
     @objc private func openSettingsFile() { Settings.openInTextEditor() }
     @objc private func revealSettingsFile() { Settings.revealInFinder() }
     @objc private func reloadSettings() { Settings.forceReload() }
