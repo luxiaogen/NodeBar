@@ -26,7 +26,7 @@ extension AppDelegate {
         item.isEnabled = false
         item.indentationLevel = 1
         item.attributedTitle = NSAttributedString(string: text, attributes: [
-            .font: NSFont.menuFont(ofSize: 12),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
             .foregroundColor: NSColor.secondaryLabelColor,
         ])
         if let name { item.image = symbol(name) }
@@ -179,7 +179,7 @@ extension AppDelegate {
 
     /// 机器行：一行概览，子菜单里放逐卡明细与操作。
     private func gpuHostItem(_ status: GPUHostStatus) -> NSMenuItem {
-        let item = AppDelegate.gpuMenuItem(for: status)
+        let item = AppDelegate.gpuMenuItem(for: status, metric: ringMetric)
         item.identifier = NSUserInterfaceItemIdentifier("gpu|\(status.host.label)|\(status.host.ssh)")
         item.isEnabled = true
         let sub = NSMenu()
@@ -237,15 +237,15 @@ extension AppDelegate {
         ])
         line.append(NSAttributedString(string: " " + text, attributes: [
             .foregroundColor: NSColor.labelColor,
-            .font: NSFont.menuFont(ofSize: 0),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular),
         ]))
         return line
     }
 
-    static func gpuMenuItem(for status: GPUHostStatus) -> NSMenuItem {
+    static func gpuMenuItem(for status: GPUHostStatus, metric: RingMetric = .utilization) -> NSMenuItem {
         let item = NSMenuItem(title: gpuMenuLine(status), action: nil, keyEquivalent: "")
         item.isEnabled = false
-        item.attributedTitle = attributedMenuLine(gpuMenuLine(status), color: gpuMenuColor(status))
+        item.attributedTitle = attributedMenuLine(gpuMenuLine(status), color: gpuMenuColor(status, metric: metric))
         return item
     }
 
@@ -263,12 +263,11 @@ extension AppDelegate {
         return "\(status.host.label)  \(peak)\(cards) · \(status.load.label)\(memory)\(ran)"
     }
 
-    private static func gpuMenuColor(_ status: GPUHostStatus) -> NSColor {
+    private static func gpuMenuColor(_ status: GPUHostStatus, metric: RingMetric) -> NSColor {
         switch status.load {
-        case .running: return .systemOrange
-        case .idle: return .systemGreen
-        case .failed: return .systemRed
-        case .offline, .unknown: return .secondaryLabelColor
+        case .offline, .failed: return .systemRed
+        case .unknown, .running, .idle:
+            return (status.ringProgress(metric) ?? 0) >= highLoadProgress ? .systemOrange : .secondaryLabelColor
         }
     }
 
@@ -306,9 +305,9 @@ extension AppDelegate {
         sub.addItem(actionItem(L("紧凑显示"), #selector(toggleCompact), on: compact))
         sub.addItem(actionItem(L("显示延迟"), #selector(toggleLatency), on: showLatency))
         sub.addItem(actionItem(L("显示 GPU"), #selector(toggleShowGPU), on: showGPU))
-        sub.addItem(actionItem(L("仅显示圆点"), #selector(toggleIconOnly), on: iconOnly))
+        sub.addItem(actionItem(L("仅显示链路图标"), #selector(toggleIconOnly), on: iconOnly))
         sub.addItem(.separator())
-        sub.addItem(AppDelegate.sectionHeader(L("圆环表示")))
+        sub.addItem(AppDelegate.sectionHeader(L("进度条指标")))
         sub.addItem(actionItem(L("GPU 利用率（此刻在不在算）"), #selector(setRingMetric(_:)),
                                object: RingMetric.utilization.rawValue, on: ringMetric == .utilization))
         sub.addItem(actionItem(L("显存占用（实验还在不在）"), #selector(setRingMetric(_:)),

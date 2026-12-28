@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - 偏好设置窗口
 //
-// 界面语言作为显示偏好即时保存。其他设置来自设置文件，窗口读取 `Settings.current` 编辑一份草稿，
+// 界面语言和链路延迟显示偏好即时保存。其他设置来自设置文件，窗口读取 `Settings.current` 编辑一份草稿，
 // 点「保存」后用 `Settings.save` 整体重写文件，热重载链路与手改文件完全相同。
 // 文件被外部修改时，窗口里若没有未保存的改动会自动跟上。
 
@@ -576,10 +576,18 @@ private struct NumberRow: View {
 
 private struct LinkPane: View {
     @Binding var settings: AppSettings
+    @AppStorage("showLatency") private var showLatency = false
 
     var body: some View {
         Form {
             Section {
+                Toggle(isOn: $showLatency) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L("在菜单栏显示链路延迟"))
+                        Text(L("立即生效。关闭后仍可在下拉菜单中查看延迟。")).preferenceNote()
+                    }
+                }
+                .onChange(of: showLatency) { _ in (NSApp.delegate as? AppDelegate)?.refreshUI() }
                 NumberRow(title: L("检查间隔"), unit: L("秒"), range: 1...600, step: 1, value: $settings.pollInterval,
                           hint: L("读一次本机 Tailscale / RustDesk 状态，不发任何网络包"))
                 NumberRow(title: L("直连复核间隔"), unit: L("秒"), range: 2...3600, step: 1, value: $settings.directRecheck,

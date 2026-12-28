@@ -11,7 +11,7 @@ struct GuidePane: View {
                         .resizable().frame(width: 58, height: 58).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(L("欢迎使用 NodeBar")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        Text(L("关闭窗口后，点屏幕顶部菜单栏的圆点查看状态。链路和 GPU 可以单独使用。"))
+                        Text(L("关闭窗口后，点屏幕顶部菜单栏的 NodeBar 查看状态。链路和 GPU 可以单独使用。"))
                     }
                 }
 
@@ -29,16 +29,16 @@ struct GuidePane: View {
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
-                    DisclosureGroup(L("菜单栏的圆点为什么是空心的？")) {
-                        Text(L("打开菜单查看「远程链路」。待机时，访问一台在线设备再点「立即检测」。如果没有节点，检查两台设备是否已登录同一 Tailscale 网络。如果找不到命令，在「程序位置」里指定 Tailscale 命令。"))
+                    DisclosureGroup(L("为什么看不到链路延迟？")) {
+                        Text(L("延迟默认只在下拉菜单的「远程链路」中显示。要常驻菜单栏，请在「链路与采样」中打开「在菜单栏显示链路延迟」。待机时，访问在线设备后点「立即检测」。"))
                             .guideAnswer()
                     }
                     DisclosureGroup(L("GPU 为什么一直显示「待定」？")) {
                         Text(L("利用率很低时，桌面程序也可能占用显存。先在没有训练时观察几轮，再把空闲显存上限调到略高于日常占用，运行阈值设得更高。实验运行后，所有卡连续 3 次满足空闲条件才确认结束。"))
                             .guideAnswer()
                     }
-                    DisclosureGroup(L("看不到圆环，或想停止采样？")) {
-                        Text(L("在菜单栏的「菜单栏显示」里打开「显示 GPU」，并关闭「仅显示圆点」。隐藏圆环仍会采样。要停止 SSH 采样，请关闭「启用 GPU 后台监控」。"))
+                    DisclosureGroup(L("看不到 GPU 读数，或想停止采样？")) {
+                        Text(L("在菜单栏的「菜单栏显示」里打开「显示 GPU」，并关闭「仅显示链路图标」。隐藏 GPU 读数仍会采样。要停止 SSH 采样，请关闭「启用 GPU 后台监控」。"))
                             .guideAnswer()
                     }
                 }
@@ -51,13 +51,12 @@ struct GuidePane: View {
         VStack(alignment: .leading, spacing: 12) {
             heading(L("查看链路"), icon: "network", color: .blue)
             HStack(spacing: 5) {
-                Image(nsImage: AppDelegate.linkDot(for: .direct(endpoint: "", ms: 12)))
                 Text(verbatim: "12 ms")
                 Text(L("直连延迟示例")).font(.callout).foregroundStyle(.secondary)
             }
             .monospacedDigit()
             Text(L("在 Mac 和另一台设备上登录同一个 Tailscale 网络，再访问那台设备。"))
-            Text(L("在菜单栏的「监控节点」里选择自动跟随或指定设备。绿点表示直连，橙点表示中转。"))
+            Text(L("在「监控节点」里选择自动跟随或指定设备。点开菜单查看延迟。分支箭头表示中转，红色警示表示链路异常。"))
             Spacer(minLength: 0)
             HStack {
                 let path = model.saved.resolvedTailscaleApp
@@ -76,8 +75,12 @@ struct GuidePane: View {
         VStack(alignment: .leading, spacing: 12) {
             heading(L("监控 GPU"), icon: "cpu", color: .teal)
             HStack(spacing: 5) {
-                Image(nsImage: AppDelegate.ringImage(progress: 0.86, color: .systemOrange, diameter: 14))
-                Text(verbatim: "86%")
+                VStack(spacing: 2) {
+                    Text(verbatim: "86%")
+                    Capsule().fill(.primary.opacity(0.14))
+                        .overlay(alignment: .leading) { Capsule().frame(width: 26) }
+                        .frame(width: 30, height: 2).accessibilityHidden(true)
+                }
                 Text(L("GPU 利用率示例")).font(.callout).foregroundStyle(.secondary)
             }
             .monospacedDigit()
@@ -87,7 +90,7 @@ struct GuidePane: View {
                 .textSelection(.enabled)
                 .padding(.horizontal, 9).padding(.vertical, 5)
                 .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-            Text(L("添加机器，填写显示名和刚才的 SSH 目标。保存后，首次采样成功时会出现圆环。"))
+            Text(L("添加机器，填写显示名和刚才的 SSH 目标。保存后，首次采样成功时会显示 GPU 读数。"))
             Spacer(minLength: 0)
             if model.draft.gpuMonitoring {
                 Button(model.draft.configuredHosts.isEmpty ? L("添加机器") : L("管理机器")) {

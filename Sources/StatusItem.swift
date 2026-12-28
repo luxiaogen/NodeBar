@@ -5,13 +5,13 @@ extension AppDelegate {
 
     static func badge(for state: LinkState) -> (color: NSColor, text: String) {
         switch state {
-        case .direct: return (NSColor.systemGreen, L("直连"))
-        case .relay: return (NSColor.systemOrange, L("中转"))
-        case .probing: return (NSColor.systemBlue, L("探测中"))
-        case .idle: return (NSColor.tertiaryLabelColor, L("待机"))
-        case .notInstalled: return (NSColor.tertiaryLabelColor, L("未安装"))
-        case .noPeers: return (NSColor.tertiaryLabelColor, L("暂无节点"))
-        case .unavailable: return (NSColor.systemRed, L("未知"))
+        case .direct: return (.labelColor, L("直连"))
+        case .relay: return (.labelColor, L("中转"))
+        case .probing: return (.secondaryLabelColor, L("探测中"))
+        case .idle: return (.tertiaryLabelColor, L("待机"))
+        case .notInstalled: return (.systemRed, L("未安装"))
+        case .noPeers: return (.tertiaryLabelColor, L("暂无节点"))
+        case .unavailable: return (.systemRed, L("未知"))
         }
     }
 
@@ -23,46 +23,21 @@ extension AppDelegate {
         }
     }
 
-    // MARK: 状态栏视觉规范
-    //
-    // 原则（与菜单行一致）：**颜色只落在图形上，文字一律用系统标签色**。
-    // 彩色数字在浅色菜单栏上对比度不足（绿字尤甚），而颜色本就由圆环/圆点表达，
-    // 数字只需要清楚。单位只缩小、不减淡（菜单栏半透明，灰字会融进背景）。
+    // MARK: - 状态栏布局
 
-    /// 环形进度图标的直径（pt）。菜单栏高度仅 22pt，再大就压不住了。
-    static let ringDiameter: CGFloat = 14
-    /// 环与数字之间的间距（pt）。
-    static let ringGap: CGFloat = 2.5
-    /// 链路圆点直径（pt）。
-    static let dotDiameter: CGFloat = 8
-    /// 数字视觉中心相对基线的抬升量（pt）：11pt 数字大写高度的一半。
-    private static let baselineLift: CGFloat = 3.9
-
-    enum RingStyle {
-        /// 正常：底环 + 进度弧。
-        case solid
-        /// 虚线空环：连不上（离线），与「0%」的实线空环一眼可分。
-        case dashed
-        /// 红环内嵌「!」：能连上但取不到数据。
-        case alert
-    }
-
-    private static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-    private static let unitFont = NSFont.systemFont(ofSize: 9, weight: .bold)
+    static let highLoadProgress = 0.9
+    private static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+    private static let hostFont = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+    private static let unitFont = NSFont.systemFont(ofSize: 9, weight: .regular)
     private static let wordFont = NSFont.systemFont(ofSize: 11, weight: .medium)
-    private static let labelFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
+    private static let baselineLift = (numberFont.capHeight / 2).rounded()
+    private static let readingLift: CGFloat = 2
+    private static let latencyWidth = ceil(valueText("999", unit: "ms").size().width)
 
-    /// 数字 + 小号单位，例如 `99` `%`、`12` `ms`。
+    /// 延迟与 GPU 读数共用等宽数字和小号单位。
     private static func valueText(_ number: String, unit: String) -> NSAttributedString {
-        let text = NSMutableAttributedString(string: number, attributes: [
-            .font: numberFont, .foregroundColor: NSColor.labelColor,
-        ])
-        if !unit.isEmpty {
-            // 单位与数字同色：菜单栏是半透明材质，次级灰色会直接融进背景。只靠字号区分主次。
-            text.append(NSAttributedString(string: unit, attributes: [
-                .font: unitFont, .foregroundColor: NSColor.labelColor,
-            ]))
-        }
+        let text = NSMutableAttributedString(attributedString: word(number, font: numberFont))
+        text.append(word(unit, font: unitFont))
         return text
     }
 
@@ -84,108 +59,85 @@ extension AppDelegate {
         attachment(NSImage(size: NSSize(width: width, height: 1), flipped: false) { _ in true })
     }
 
-    /// 链路与 GPU 之间的细分隔线。
-    private static func divider() -> NSAttributedString {
-        attachment(NSImage(size: NSSize(width: 1, height: 12), flipped: false) { rect in
-            NSColor.tertiaryLabelColor.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 0.5, yRadius: 0.5).fill()
+    private static func linkSymbol(_ state: LinkState) -> NSAttributedString {
+        let name: String
+        switch state {
+        case .direct: name = "link"
+        case .relay: name = "arrow.triangle.branch"
+        case .probing: name = "ellipsis"
+        case .idle: name = "pause"
+        case .noPeers: name = "network"
+        case .notInstalled, .unavailable: name = "exclamationmark.triangle"
+        }
+        let badge = badge(for: state)
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: badge.text) else {
+            return word(badge.text, color: badge.color)
+        }
+        // 离屏绘制没有按钮提供的模板着色，显式使用动态前景色。
+        let color: NSColor = badge.color == .systemRed ? .systemRed : .labelColor
+        let config = NSImage.SymbolConfiguration(pointSize: state.isRelay ? 8 : 10, weight: .medium)
+            .applying(.init(paletteColors: [color]))
+        return attachment(symbol.withSymbolConfiguration(config) ?? symbol)
+    }
+
+    private static func linkTitle(_ state: LinkState, showLatency: Bool) -> NSMutableAttributedString {
+        let result = NSMutableAttributedString()
+        switch state {
+        case .relay, .unavailable, .notInstalled: result.append(linkSymbol(state))
+        case .direct, .idle, .probing, .noPeers: break
+        }
+        guard showLatency && (state.isDirect || state.isRelay) else { return result }
+        let text: NSAttributedString
+        if let ms = latency(of: state) {
+            text = ms < 1000 ? valueText("\(ms)", unit: "ms")
+                             : valueText(String(format: "%.1f", Double(ms) / 1000), unit: "s")
+        } else {
+            text = word("—", color: .secondaryLabelColor)
+        }
+        // 直连预留在左侧，对齐右侧 GPU 列；中转图标贴近读数。
+        let pad = latencyWidth - text.size().width
+        if pad > 0 { result.insert(spacer(pad), at: 0) }
+        if state.isRelay { result.append(spacer(2)) }
+        result.append(text)
+        return result
+    }
+
+    private static func hostBadge(_ label: String) -> NSAttributedString {
+        let text = word(label, color: .secondaryLabelColor, font: .systemFont(ofSize: 8, weight: .semibold))
+        let size = text.size()
+        let badge = NSSize(width: max(11, ceil(size.width) + 4), height: 11)
+        return attachment(NSImage(size: badge, flipped: false) { rect in
+            NSColor.labelColor.withAlphaComponent(0.11).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
+            text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))
             return true
         })
     }
 
-    /// 链路圆点：有结论时实心；待机 / 探测中为空心（表示「此刻没有在用 / 尚无结论」）。
-    static func linkDot(for state: LinkState) -> NSImage {
-        let (color, _) = badge(for: state)
-        let hollow: Bool
-        switch state {
-        case .idle, .probing, .notInstalled, .noPeers: hollow = true
-        default: hollow = false
+    private static func drawLoadBar(width: CGFloat, progress: Double) {
+        let track = NSRect(x: 0, y: 1.5, width: width, height: 2)
+        let path = NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1)
+        if progress >= highLoadProgress {
+            NSColor.systemOrange.setFill()
+            path.fill()
+            return
         }
-        let d = dotDiameter
-        return NSImage(size: NSSize(width: d, height: d), flipped: false) { _ in
-            if hollow {
-                let path = NSBezierPath(ovalIn: NSRect(x: 0.8, y: 0.8, width: d - 1.6, height: d - 1.6))
-                path.lineWidth = 1.6
-                color.setStroke()
-                path.stroke()
-            } else {
-                color.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 0, y: 0, width: d, height: d)).fill()
-            }
-            return true
-        }
-    }
 
-    /// 画一个环形进度：同色低透明底环 + 从正上方顺时针填充的圆弧。
-    ///
-    /// 用 `NSImage(size:flipped:drawingHandler:)` 而非 `lockFocus` —— 绘制块在每次绘制时
-    /// 重新执行，Retina 下保持锐利，动态颜色也会随菜单栏深浅自动解析。
-    static func ringImage(
-        progress: Double,
-        color: NSColor,
-        diameter: CGFloat,
-        canvasWidth: CGFloat? = nil,
-        style: RingStyle = .solid
-    ) -> NSImage {
-        let width = canvasWidth ?? diameter
-        let filled = max(0, min(1, progress))
-        let lineWidth: CGFloat = 2.4
-        return NSImage(size: NSSize(width: width, height: diameter), flipped: false) { _ in
-            let center = NSPoint(x: diameter / 2, y: diameter / 2)
-            let radius = (diameter - lineWidth) / 2
-
-            let track = NSBezierPath()
-            track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
-            track.lineWidth = lineWidth
-
-            switch style {
-            case .dashed:
-                track.lineWidth = 1.6
-                // 周长约 35pt，切成 8 段，刚好首尾衔接。
-                let segment = (2 * .pi * radius) / 8
-                track.setLineDash([segment * 0.55, segment * 0.45], count: 2, phase: 0)
-                color.setStroke()
-                track.stroke()
-            case .alert:
-                color.withAlphaComponent(0.35).setStroke()
-                track.stroke()
-                let mark = NSAttributedString(string: "!", attributes: [
-                    .font: NSFont.systemFont(ofSize: 9, weight: .heavy),
-                    .foregroundColor: color,
-                ])
-                let size = mark.size()
-                mark.draw(at: NSPoint(x: center.x - size.width / 2, y: center.y - size.height / 2 + 0.3))
-            case .solid:
-                // 底环也用状态色：低占用时弧很短，中性灰底环会让整枚图标看起来是灰的。
-                // 深色菜单栏上 30% 的底环几乎看不见，适当加深。
-                let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                color.withAlphaComponent(dark ? 0.45 : 0.3).setStroke()
-                track.stroke()
-                if filled > 0.001 {
-                    let arc = NSBezierPath()
-                    arc.appendArc(withCenter: center, radius: radius,
-                                  startAngle: 90, endAngle: 90 - 360 * filled, clockwise: true)
-                    arc.lineWidth = lineWidth
-                    arc.lineCapStyle = .round
-                    color.setStroke()
-                    arc.stroke()
-                }
-            }
-            return true
-        }
-    }
-
-    private static func gpuColor(_ load: GPULoad) -> NSColor {
-        switch load {
-        case .running: return .systemOrange
-        case .idle: return .systemGreen
-        case .failed: return .systemRed
-        case .unknown, .offline: return .secondaryLabelColor
-        }
+        let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        NSColor.labelColor.withAlphaComponent(contrast ? 0.4 : (dark ? 0.18 : 0.12)).setFill()
+        path.fill()
+        guard progress > 0 else { return }
+        // 对齐 Retina 半点网格，极低负载也保留一个可辨认的圆头。
+        let filled = max(track.height, (width * progress * 2).rounded() / 2)
+        let bar = NSRect(x: 0, y: track.minY, width: filled, height: track.height)
+        NSColor.labelColor.setFill()
+        NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
     }
 
     /// 数值拆成「数字 + 单位」。无数据返回 nil。
     private static func valueParts(_ status: GPUHostStatus, metric: RingMetric) -> (number: String, unit: String)? {
+        guard status.load != .offline, status.load != .failed else { return nil }
         switch metric {
         case .utilization:
             guard let peak = status.peakUtil else { return nil }
@@ -193,49 +145,51 @@ extension AppDelegate {
         case .memory:
             guard let used = status.memUsed else { return nil }
             let gb = used / 1024
-            return (gb < 10 ? String(format: "%.1f", gb) : "\(Int(gb.rounded()))", "G")
+            return ((gb * 10).rounded() < 100 ? String(format: "%.1f", gb) : "\(Int(gb.rounded()))", "G")
         }
     }
 
     /// 文本摘要，用于判断标题是否需要重绘。
-    static func valueText(_ status: GPUHostStatus, compact: Bool, metric: RingMetric) -> String {
+    static func valueText(_ status: GPUHostStatus, metric: RingMetric) -> String {
         valueParts(status, metric: metric).map { $0.number + $0.unit } ?? "-"
     }
 
-    /// 单台机器：[机器名] 圆环 数值。
-    private static func gpuPiece(_ status: GPUHostStatus, compact: Bool, metric: RingMetric) -> NSAttributedString {
-        let piece = NSMutableAttributedString()
+    /// 保留三位数的布局空间以免刷新时跳动，轨道只画到实际读数末尾。
+    private static func gpuGroup(_ host: GPUHostStatus, compact: Bool, metric: RingMetric)
+        -> (image: NSImage, padding: CGFloat) {
+        let reading = NSMutableAttributedString()
         if !compact {
-            piece.append(word(status.host.label, font: labelFont))
-            piece.append(spacer(3))
+            reading.append(hostBadge(host.host.label))
+            reading.append(spacer(2.5))
         }
-        let color = gpuColor(status.load)
-        let canvas = ringDiameter + ringGap
-        switch status.load {
-        case .offline:
-            piece.append(attachment(ringImage(progress: 0, color: .tertiaryLabelColor, diameter: ringDiameter,
-                                              canvasWidth: compact ? ringDiameter : canvas, style: .dashed)))
-            if !compact { piece.append(word(L("离线"))) }
-        case .failed:
-            piece.append(attachment(ringImage(progress: 0, color: color, diameter: ringDiameter,
-                                              canvasWidth: compact ? ringDiameter : canvas, style: .alert)))
-            if !compact { piece.append(word(L("异常"), color: .systemRed)) }
-        case .unknown, .running, .idle:
-            let progress = status.ringProgress(metric) ?? 0
-            piece.append(attachment(ringImage(progress: progress, color: color, diameter: ringDiameter,
-                                              canvasWidth: canvas)))
-            if let parts = valueParts(status, metric: metric) {
-                piece.append(valueText(parts.number, unit: parts.unit))
-            } else {
-                piece.append(word("…"))
-            }
+        let capacity = metric == .memory ? (host.memTotal ?? 0) / 1024 : 0
+        let widest = valueText(String(max(100, Int(capacity.rounded()))), unit: metric == .memory ? "G" : "%")
+        let reservedWidth = reading.size().width + widest.size().width
+        if let parts = valueParts(host, metric: metric) {
+            reading.append(valueText(parts.number, unit: parts.unit))
+        } else {
+            reading.append(word(host.load == .unknown ? "…" : "—", font: numberFont))
         }
-        return piece
+        let error = host.load == .offline || host.load == .failed
+        if error || host.load == .unknown {
+            let mark = host.load == .unknown ? "?" : (host.load == .offline ? "×" : "!")
+            reading.append(word(" " + mark, color: error ? .systemRed : .secondaryLabelColor, font: hostFont))
+        }
+
+        let trackWidth = (reading.size().width * 2).rounded() / 2
+        let width = ceil(trackWidth)
+        let progress = host.ringProgress(metric)
+        let image = NSImage(size: NSSize(width: width, height: 18), flipped: false) { rect in
+            let midY = rect.midY + (progress == nil ? 0 : readingLift)
+            reading.draw(at: NSPoint(x: 0, y: midY - reading.size().height / 2))
+            if let progress { drawLoadBar(width: trackWidth, progress: progress) }
+            return true
+        }
+        image.isTemplate = !error && (progress ?? 0) < highLoadProgress
+        return (image, max(0, ceil(reservedWidth) - width))
     }
 
-    /// 组装状态栏标题。独立成静态方法，让 `--title-preview` 能用同一套代码渲染预览图。
-    ///
-    /// 布局：`● 12ms │ ◔99%  ◔4%`
+    /// 状态栏和离屏预览共用同一排版。
     static func makeTitle(
         snapshot: Snapshot,
         gpu: [GPUHostStatus],
@@ -246,32 +200,50 @@ extension AppDelegate {
         metric: RingMetric = .utilization,
         monitoring: Bool = true
     ) -> NSAttributedString {
-        let title = NSMutableAttributedString()
-        title.append(attachment(linkDot(for: snapshot.state)))
-        guard !iconOnly else { return title }
-
-        // 紧凑模式省掉链路状态文字——圆点颜色已经表达了它。
-        if !compact {
-            title.append(spacer(4))
-            title.append(word(badge(for: snapshot.state).text))
+        if iconOnly { return linkSymbol(snapshot.state) }
+        let title = linkTitle(snapshot.state, showLatency: showLatency)
+        guard showGPU, !gpu.isEmpty || !monitoring else {
+            // 未配置机器或隐藏 GPU 时，保留可点击的菜单入口。
+            return title.length == 0 ? linkSymbol(snapshot.state) : title
         }
-        if showLatency, let ms = latency(of: snapshot.state), ms > 0 {
-            title.append(spacer(4))
-            title.append(valueText("\(ms)", unit: "ms"))
-        }
-
-        guard showGPU, !gpu.isEmpty || !monitoring else { return title }
-        title.append(spacer(5))
-        title.append(divider())
-        title.append(spacer(5))
+        let hideLabels = compact || gpu.count == 1
+        if title.length > 0 { title.append(spacer(hideLabels && monitoring ? 6 : 8)) }
         if !monitoring {
             title.append(word(L("GPU 已暂停"), color: .secondaryLabelColor))
             return title
         }
-        for (index, status) in gpu.enumerated() {
-            if index > 0 { title.append(spacer(compact ? 7 : 8)) }
-            title.append(gpuPiece(status, compact: compact, metric: metric))
+        let visible = gpu.prefix(2)
+        if showLatency, snapshot.state.isDirect || snapshot.state.isRelay,
+           visible.contains(where: { $0.ringProgress(metric) != nil }) {
+            title.addAttribute(.baselineOffset, value: readingLift, range: NSRange(location: 0, length: title.length))
         }
+        // 预留的空间放到整行两端，避免短读数把相邻主机或 +N 推远。
+        var trailing: CGFloat = 0
+        for (index, host) in visible.enumerated() {
+            let group = gpuGroup(host, compact: hideLabels, metric: metric)
+            if index > 0 { title.append(spacer(10)) }
+            title.append(attachment(group.image))
+            if index == 0 && visible.count == 2 {
+                if group.padding > 0 { title.insert(spacer(group.padding), at: 0) }
+            } else {
+                trailing = group.padding
+            }
+        }
+        let folded = gpu.dropFirst(visible.count)
+        if !folded.isEmpty {
+            title.append(spacer(6))
+            let count = word("+\(folded.count)", color: .secondaryLabelColor, font: hostFont)
+            title.append(count)
+            let warning = word("!", color: .systemRed, font: hostFont)
+            // 异常提示出现和消失时不改变状态项宽度。
+            trailing += ceil(count.size().width + 2 + warning.size().width) - count.size().width
+            if folded.contains(where: { $0.load == .offline || $0.load == .failed }) {
+                title.append(spacer(2))
+                title.append(warning)
+                trailing -= 2 + warning.size().width
+            }
+        }
+        if trailing > 0 { title.append(spacer(trailing)) }
         return title
     }
 }

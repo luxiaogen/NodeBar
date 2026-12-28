@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private(set) var gpuUpdatedAt: Date?
     /// 菜单是否正打开。关着时不重建菜单，只更新状态栏标题——每 2 秒重建一次菜单纯属浪费。
     private var menuIsOpen = false
-    /// 上次渲染标题的输入摘要；没变化就不重新生成圆环图片。
+    /// 上次渲染标题的输入摘要；没变化就不重新生成进度条图片。
     private var lastTitleKey = ""
     private var settingsObserver: NSObjectProtocol?
 
@@ -47,19 +47,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         set { defaults.set(newValue, forKey: "iconOnly"); renderStatusItem() }
     }
     var showLatency: Bool {
-        get { bool("showLatency", default: true) }
+        get { defaults.bool(forKey: "showLatency") }
         set { defaults.set(newValue, forKey: "showLatency"); renderStatusItem() }
     }
     var showGPU: Bool {
         get { bool("showGPU", default: true) }
         set { defaults.set(newValue, forKey: "showGPU"); renderStatusItem() }
     }
-    /// 紧凑显示：菜单栏只留圆点与占用率，机器名与状态词收进菜单。
+    /// 紧凑显示时省略机器名。
     var compact: Bool {
-        get { bool("compact", default: true) }
+        get { defaults.bool(forKey: "compact") }
         set { defaults.set(newValue, forKey: "compact"); renderStatusItem() }
     }
-    /// 圆环代表利用率还是显存。
+    /// 进度条代表利用率还是显存。
     var ringMetric: RingMetric {
         get { RingMetric(rawValue: defaults.string(forKey: "ringMetric") ?? "") ?? .utilization }
         set { defaults.set(newValue.rawValue, forKey: "ringMetric"); renderStatusItem() }
@@ -171,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// 冻结期间来过更新，解冻时补一次。
     private var pendingRefresh = false
 
-    private func refreshUI() {
+    func refreshUI() {
         // 二级菜单展开时什么都不动：顶层行的文字（「已跑 3分12秒」「更新于 5秒前」）一变，
         // 菜单宽度就跟着变，AppKit 重新布局时会把展开的子菜单收起；状态栏标题变宽同理。
         // 只复用菜单项对象不够——实测仍会收起。等子菜单关掉再补上这次更新。
@@ -191,13 +191,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func renderStatusItem() {
         guard let button = statusItem?.button else { return }
         let metric = ringMetric
-        // 摘要只取影响画面的输入；圆环比例取到 1%，更细的变化肉眼看不出。
+        // 摘要只取影响画面的输入；进度条比例取到 1%，更细的变化肉眼看不出。
         let gpuKey = gpuStatuses.map { status in
-            "\(status.host.label):\(status.load.label):\(Int(((status.ringProgress(metric) ?? -1) * 100).rounded())):\(valueKey(status, metric))"
+            let percent = Int((status.ringProgress(metric) ?? -1) * 100)
+            return "\(status.host.label):\(status.load.label):\(percent):\(AppDelegate.valueText(status, metric: metric))"
         }.joined(separator: ",")
         let key = [
             snapshot.state.kind, String(Settings.current.gpuMonitoring),
-            "\(AppDelegate.latency(of: snapshot.state) ?? -1)",
+            showLatency && !iconOnly ? String(AppDelegate.latency(of: snapshot.state) ?? -1) : "",
             "\(iconOnly)\(compact)\(showLatency)\(showGPU)\(metric.rawValue)",
             gpuKey,
         ].joined(separator: "|")
@@ -214,14 +215,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 metric: metric,
                 monitoring: Settings.current.gpuMonitoring
             )
+            var summary = ["NodeBar", AppDelegate.badge(for: snapshot.state).text]
+            if !iconOnly, showLatency, let ms = AppDelegate.latency(of: snapshot.state) {
+                summary.append("\(ms) ms")
+            }
+            if !iconOnly && showGPU {
+                if Settings.current.gpuMonitoring {
+                    summary += gpuStatuses.map {
+                        "\($0.host.label) \($0.load.label) \(AppDelegate.valueText($0, metric: metric))"
+                    }
+                } else {
+                    summary.append(L("GPU 已暂停"))
+                }
+            }
+            button.setAccessibilityLabel(summary.joined(separator: ", "))
         }
         let tip = tooltip()
         if button.toolTip != tip { button.toolTip = tip }
         button.appearsDisabled = false
-    }
-
-    private func valueKey(_ status: GPUHostStatus, _ metric: RingMetric) -> String {
-        AppDelegate.valueText(status, compact: compact, metric: metric)
     }
 
     private func tooltip() -> String {

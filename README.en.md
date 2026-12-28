@@ -1,12 +1,14 @@
 # NodeBar
 
-[简体中文](./README.md) · **English**　|　[Download](https://github.com/luxiaogen/NodeBar/releases/latest) · [Migrate from LinkStatus (中文)](./docs/switch-from-linkstatus.md)
+[简体中文](./README.md) · **English** · [Download](https://github.com/luxiaogen/NodeBar/releases/latest) · [Migration](./docs/switch-from-linkstatus.md "Migrate from LinkStatus (中文)")
 
-Monitor remote connections and NVIDIA GPU activity from the macOS menu bar. The **dot** shows whether Tailscale is direct or relayed. Each **ring** shows one host’s GPU load. Either monitor works on its own.
+Monitor Tailscale and remote NVIDIA GPUs from the macOS menu bar. Direct links leave the menu bar free for GPU readings. A branching arrow marks a relay and a red warning signals a link problem. Both monitors work independently.
 
 <p align="center">
-  <a href="./assets/readme/menubar-states.png"><img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/menubar-states.png" width="264" align="middle" alt="Menu bar showing a 12 ms direct connection and two GPUs at 99% and 4% utilization"></a>
-  <a href="./assets/readme/menu-rows.png"><img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/menu-rows.png" width="429" align="middle" alt="GPU menu showing running, idle, offline and failed samples"></a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@main/assets/readme/menu-preview-en-dark.png">
+    <img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@main/assets/readme/menu-preview-en.png" width="460" alt="NodeBar menu showing host A running at 99% GPU utilization and host B idle at 4%">
+  </picture>
 </p>
 
 ## Install
@@ -27,9 +29,9 @@ After you see `OK`, unzip and move `NodeBar.app` to Applications. The app is ad 
 
 Starting with v1.2, NodeBar follows your system language. Choose English or Simplified Chinese in Preferences → Language. The Chinese labels below also apply to v1.1.
 
-- **Connection** — Sign in to Tailscale, then select automatic tracking or pin a peer under 监控节点. NodeBar also detects RustDesk sessions and relays.
+- **Connection** — Sign in to Tailscale, then select automatic tracking or pin a peer under 监控节点. NodeBar also detects RustDesk sessions and relays. Open the menu to check latency, or enable **Show link latency in the menu bar** in Preferences → Monitoring.
 - **GPU** — Check that you can run `nvidia-smi` over non-interactive SSH. Click 添加机器… and enter a display name and SSH alias. Fresh installs have no preset hosts.
-- **Pause** — Hiding a ring keeps sampling active. Turn off 启用 GPU 后台监控 to stop GPU sampling and reconnects.
+- **Pause** — Hiding GPU readings keeps sampling active. Turn off 启用 GPU 后台监控 to stop GPU sampling and reconnects.
 
 ## Training processes and notes
 
@@ -40,7 +42,13 @@ To save one Markdown note per run, enable 实验结束自动归档 under 偏好�
 **Completion is inferred per host.** After a busy reading, every GPU must be idle for three consecutive complete samples. Disconnects, missing cards and failed samples reset the count. On shared hosts, check your training logs for the actual outcome.
 
 <details>
-<summary>View connection and per-GPU monitoring diagrams (Chinese)</summary>
+<summary>View menu examples and monitoring diagrams (Chinese)</summary>
+
+A single host appears without a name. With multiple hosts, the menu bar shows the first two in configuration order. `+N` counts the remaining hosts. A red exclamation mark next to the count means one or more are offline or have sampling errors. Open the menu to see all hosts.
+
+Compact Layout hides host names. Bars show GPU utilization by default or memory usage if selected. The entire bar turns orange at 90%. A question mark means pending, a red cross means offline, and a red exclamation mark indicates a sampling error.
+
+[Light and dark menu bars](./assets/readme/menubar-states.png) · [Running, idle, offline and error states](./assets/readme/menu-rows.png)
 
 [![Tailscale connection checks and RustDesk relay detection](https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/link-probing.svg)](./assets/readme/link-probing.svg)
 

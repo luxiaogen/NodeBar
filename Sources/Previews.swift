@@ -52,25 +52,34 @@ func runTitlePreview() {
     }
 
     let rows: [(title: String, snapshot: Snapshot, gpu: [GPUHostStatus], compact: Bool)] = [
-        ("直连 · 一台在跑", snapshot(.direct(endpoint: "192.0.2.1:41641", ms: 12)),
-         [host("A", .running, 99), host("B", .idle, 4)], true),
+        ("直连 · 运行中", snapshot(.direct(endpoint: "", ms: 12)),
+         [host("A", .running, 72), host("B", .idle, 4)], false),
+        ("直连 · 高负载", snapshot(.direct(endpoint: "192.0.2.1:41641", ms: 12)),
+         [host("A", .running, 99), host("B", .idle, 4)], false),
+        ("链路异常", snapshot(.unavailable("demo")),
+         [host("A", .running, 72), host("B", .idle, 4)], false),
         ("待机 · 两台空闲", snapshot(.idle),
          [host("A", .idle, 0), host("B", .idle, 2)], true),
         ("中转 · 一台离线", snapshot(.relay(region: "hkg", ms: 48)),
          [host("A", .offline, nil), host("B", .running, 42)], true),
         ("探测中 · 待定 / 异常", snapshot(.probing),
          [host("A", .unknown, 21), host("B", .failed, nil)], true),
-        ("完整模式（关掉紧凑）", snapshot(.direct(endpoint: "192.0.2.1:41641", ms: 12)),
-         [host("A", .running, 99), host("B", .idle, 4)], false),
-        ("圆环=显存", snapshot(.direct(endpoint: "192.0.2.1:41641", ms: 12)),
+        ("单台主机", snapshot(.direct(endpoint: "", ms: 12)),
+         [host("A", .running, 72)], false),
+        ("五台主机 · 折叠异常", snapshot(.direct(endpoint: "", ms: 12)),
+         [host("A", .running, 72), host("B", .idle, 4), host("C", .idle, 0),
+          host("D", .running, 56), host("E", .offline, nil)], false),
+        ("紧凑模式", snapshot(.direct(endpoint: "192.0.2.1:41641", ms: 12)),
+         [host("A", .running, 99), host("B", .idle, 4)], true),
+        ("进度条=显存", snapshot(.direct(endpoint: "192.0.2.1:41641", ms: 12)),
          [host("A", .running, 99), host("B", .idle, 4)], true),
     ]
 
     // 用与状态栏完全相同的组装函数，预览才有意义。
     let titles = rows.map {
         AppDelegate.makeTitle(snapshot: $0.snapshot, gpu: $0.gpu, iconOnly: false,
-                              compact: $0.compact, showLatency: true, showGPU: true,
-                              metric: $0.title == "圆环=显存" ? .memory : .utilization)
+                              compact: $0.compact, showLatency: false, showGPU: true,
+                              metric: $0.title == "进度条=显存" ? .memory : .utilization)
     }
     for (index, row) in rows.enumerated() {
         let width = titles[index].size().width
@@ -78,14 +87,14 @@ func runTitlePreview() {
                      row.title as NSString, width, width + 12))
     }
 
-    let rowHeight: CGFloat = 26
-    let canvasWidth: CGFloat = 300
+    let rowHeight: CGFloat = 29
+    let canvasWidth = ceil(titles.map { $0.size().width }.max() ?? 0) + 28
     let scale: CGFloat = 2
-    let canvasHeight = rowHeight * CGFloat(rows.count) * 2
+    let canvasHeight = rowHeight * CGFloat(rows.count)
 
     guard let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
-        pixelsWide: Int(canvasWidth * scale),
+        pixelsWide: Int(canvasWidth * 2 * scale),
         pixelsHigh: Int(canvasHeight * scale),
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
@@ -93,12 +102,12 @@ func runTitlePreview() {
         print("预览位图创建失败")
         return
     }
-    rep.size = NSSize(width: canvasWidth, height: canvasHeight)
+    rep.size = NSSize(width: canvasWidth * 2, height: canvasHeight)
 
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 
-    // 上排浅色外观、下排深色外观，确认配色在两种菜单栏下都成立。
+    // 左侧浅色外观、右侧深色外观，确认配色在两种菜单栏下都成立。
     let blocks: [(NSAppearance?, NSColor)] = [
         (NSAppearance(named: .aqua), NSColor(white: 0.93, alpha: 1)),
         (NSAppearance(named: .darkAqua), NSColor(white: 0.16, alpha: 1)),
@@ -107,18 +116,19 @@ func runTitlePreview() {
     for (blockIndex, block) in blocks.enumerated() {
         block.0?.performAsCurrentDrawingAppearance {
             for (index, _) in rows.enumerated() {
-                let slot = blockIndex * rows.count + index
-                let y = canvasHeight - CGFloat(slot + 1) * rowHeight
+                let x = CGFloat(blockIndex) * canvasWidth
+                let y = canvasHeight - CGFloat(index + 1) * rowHeight
                 block.1.setFill()
-                NSRect(x: 0, y: y, width: canvasWidth, height: rowHeight).fill()
-                titles[index].draw(at: NSPoint(x: 8, y: y + 6))
+                NSRect(x: x, y: y, width: canvasWidth, height: rowHeight).fill()
+                titles[index].draw(at: NSPoint(x: x + 14, y: y + (rowHeight - titles[index].size().height) / 2))
             }
         }
     }
 
     NSGraphicsContext.restoreGraphicsState()
 
-    let path = "/tmp/nodebar-title-preview.png"
+    let output = ProcessInfo.processInfo.environment["NODEBAR_PREVIEW_DIR"] ?? "/tmp"
+    let path = "\(output)/nodebar-title-preview.png"
     guard let png = rep.representation(using: .png, properties: [:]) else {
         print("PNG 编码失败")
         return
@@ -128,8 +138,8 @@ func runTitlePreview() {
 
     // 菜单行预览：确认状态色只落在行首圆点上、正文对比度足够。
     let menuItems = [
-        host("A", .running, 98),
-        host("B", .idle, 3),
+        host("A", .running, 99),
+        host("B", .idle, 4),
         host("B", .offline, nil),
         host("B", .failed, nil),
     ].map { AppDelegate.gpuMenuItem(for: $0).attributedTitle ?? NSAttributedString(string: "") }
@@ -166,7 +176,7 @@ func runTitlePreview() {
         NSGraphicsContext.restoreGraphicsState()
 
         if let menuPNG = menuRep.representation(using: .png, properties: [:]) {
-            let menuPath = "/tmp/nodebar-menu-preview.png"
+            let menuPath = "\(output)/nodebar-menu-preview.png"
             try? menuPNG.write(to: URL(fileURLWithPath: menuPath))
             print("菜单行预览 -> \(menuPath)")
         }

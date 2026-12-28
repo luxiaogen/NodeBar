@@ -1,12 +1,14 @@
 # NodeBar
 
-**简体中文** · [English](./README.en.md)　|　[下载](https://github.com/luxiaogen/NodeBar/releases/latest) · [从 LinkStatus 迁移](./docs/switch-from-linkstatus.md)
+**简体中文** · [English](./README.en.md) · [下载](https://github.com/luxiaogen/NodeBar/releases/latest) · [迁移指南](./docs/switch-from-linkstatus.md "从 LinkStatus 迁移")
 
-在 macOS 菜单栏查看连接和训练负载。**圆点**表示 Tailscale 直连或中转，**圆环**表示每台主机的 NVIDIA GPU 负载。两者可独立使用。
+在 macOS 菜单栏查看 Tailscale 链路和远程 NVIDIA GPU 负载。直连时默认只显示 GPU 读数和进度条。分支箭头表示中转，红色警示表示链路异常。两项监控可独立使用。
 
 <p align="center">
-  <a href="./assets/readme/menubar-states.png"><img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/menubar-states.png" width="264" align="middle" alt="菜单栏示例，直连延迟 12 ms，两台主机的 GPU 利用率为 99% 和 4%"></a>
-  <a href="./assets/readme/menu-rows.png"><img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/menu-rows.png" width="429" align="middle" alt="GPU 菜单示例，展示运行中、空闲、离线和采样异常"></a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@main/assets/readme/menu-preview-zh-dark.png">
+    <img src="https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@main/assets/readme/menu-preview-zh.png" width="460" alt="NodeBar 单行 GPU 菜单栏和下拉菜单，主机 A 运行中（GPU 99%），主机 B 空闲（GPU 4%）">
+  </picture>
 </p>
 
 ## 安装
@@ -25,9 +27,9 @@ shasum -a 256 -c \
 
 ## 开始监控
 
-- **链路**　登录 Tailscale，在「监控节点」选择自动跟随或固定节点。支持识别 RustDesk 会话和中继。
+- **链路**　登录 Tailscale，在「监控节点」选择自动跟随或固定节点。支持识别 RustDesk 会话和中继。点开菜单可查看延迟。要常驻显示，在「偏好设置 → 链路与采样」中打开「在菜单栏显示链路延迟」。
 - **GPU**　先确认能通过 SSH 免交互运行远端 `nvidia-smi`，再点「添加机器…」，填写显示名和 SSH 别名。全新安装不预设主机。
-- **暂停**　隐藏圆环仍会采样。要停止 SSH 采样和重连，请关闭「启用 GPU 后台监控」。
+- **暂停**　隐藏 GPU 读数仍会采样。要停止 SSH 采样和重连，请关闭「启用 GPU 后台监控」。
 
 ## 训练进程与归档
 
@@ -38,7 +40,13 @@ shasum -a 256 -c \
 **结束按整机负载推断。** 运行后所有卡连续三次完整采样均空闲才会确认。断线、缺卡和采样失败会重置计数。共享主机上请结合训练日志判断任务结果。
 
 <details>
-<summary>查看链路检测和 GPU 逐卡判定图</summary>
+<summary>查看菜单示例、链路检测和 GPU 逐卡判定图</summary>
+
+单台主机自动隐藏名称。多台时，菜单栏按配置顺序显示前两台，`+N` 表示其余台数。旁边的红色感叹号表示折叠的主机中有离线或采样异常。点开菜单可查看全部主机。
+
+「紧凑显示」会隐藏主机名。进度条默认显示利用率，也可切换为显存占比。达到 90% 时整条变橙。问号表示待定，红色叉号表示离线，红色感叹号表示采样异常。
+
+[浅色与深色菜单栏](./assets/readme/menubar-states.png) · [GPU 运行、空闲、离线和异常状态](./assets/readme/menu-rows.png)
 
 [![Tailscale 链路检测和 RustDesk 中继判定](https://cdn.jsdelivr.net/gh/luxiaogen/NodeBar@v1.1.0/assets/readme/link-probing.svg)](./assets/readme/link-probing.svg)
 

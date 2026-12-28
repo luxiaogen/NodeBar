@@ -118,7 +118,7 @@ struct GPUHostStatus {
     }
 }
 
-/// 菜单栏圆环代表的指标。
+/// 菜单栏进度条代表的指标。
 enum RingMetric: String {
     /// GPU 利用率：此刻在不在算。
     case utilization

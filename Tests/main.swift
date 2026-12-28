@@ -1,4 +1,4 @@
-import Foundation
+import Cocoa
 
 let fm = FileManager.default
 let home = NSHomeDirectory()
@@ -54,6 +54,122 @@ check(AppLanguage.allCases.map(\.label) == ["System Default", "简体中文", "E
 check(linkStates.map { AppDelegate.badge(for: $0).text } ==
       ["Direct", "Relay", "Checking", "Standby", "Not installed", "No peers", "Unknown"], "English link states")
 check(linkStates.map { AppDelegate.latency(of: $0) } == [12, 34, nil, nil, nil, nil, nil], "latency by link state")
+
+func sampleTitle(_ util: Double, ms: Int? = 12, load: GPULoad = .running,
+                 metric: RingMetric = .utilization, compact: Bool = false,
+                 iconOnly: Bool = false, showLatency: Bool = true, showGPU: Bool = true,
+                 monitoring: Bool = true, count: Int = 2, lastLoad: GPULoad? = nil) -> NSAttributedString {
+    var snapshot = Snapshot()
+    snapshot.state = .direct(endpoint: "demo", ms: ms)
+    let a = GPUHostStatus(host: GPUHost(label: "A", ssh: "demo"), load: load,
+                          cards: [GPUCard(index: 0, name: "GPU", util: util, memUsed: 1024, memTotal: 4096)])
+    let b = GPUHostStatus(host: GPUHost(label: "B", ssh: "demo"), load: .idle,
+                          cards: [GPUCard(index: 0, name: "GPU", util: 4, memUsed: 512, memTotal: 4096)])
+    var hosts = (0..<count).map { $0.isMultiple(of: 2) ? a : b }
+    if let lastLoad { hosts[count - 1].load = lastLoad }
+    return AppDelegate.makeTitle(snapshot: snapshot, gpu: hosts, iconOnly: iconOnly, compact: compact,
+                                 showLatency: showLatency, showGPU: showGPU, metric: metric, monitoring: monitoring)
+}
+func titleText(_ title: NSAttributedString) -> String {
+    title.string.replacingOccurrences(of: "\u{fffc}", with: "")
+}
+func titleImages(_ title: NSAttributedString) -> [NSImage] {
+    var images = [NSImage]()
+    title.enumerateAttribute(.attachment, in: NSRange(location: 0, length: title.length)) { value, _, _ in
+        if let image = (value as? NSTextAttachment)?.image, image.size.height > 1 {
+            images.append(image)
+        }
+    }
+    return images
+}
+let display = AppDelegate()
+check(!display.showLatency && !display.compact, "fresh display defaults to labeled GPUs without latency")
+display.showLatency = true
+check(UserDefaults.standard.bool(forKey: "showLatency") && AppDelegate().showLatency, "latency opt-in persists")
+UserDefaults.standard.set(false, forKey: "showLatency")
+check(!display.showLatency, "preferences and menu use the same latency key")
+
+func quietTitle(_ state: LinkState, showGPU: Bool = true, showLatency: Bool = false) -> NSAttributedString {
+    var snapshot = Snapshot()
+    snapshot.state = state
+    return AppDelegate.makeTitle(snapshot: snapshot, gpu: [localizedStatus, localizedStatus],
+                                 iconOnly: false, compact: false, showLatency: showLatency, showGPU: showGPU)
+}
+let quietDirect = quietTitle(linkStates[0])
+check(titleImages(quietDirect).count == 2 &&
+      titleText(quietDirect).isEmpty, "direct hides the entire latency group including its spacing")
+check([LinkState.idle, .probing, .noPeers].allSatisfy { quietTitle($0).size() == quietDirect.size() },
+      "standby, probing and no peers keep the GPU group quiet")
+check([LinkState.relay(region: "lab", ms: 34), .notInstalled, .unavailable("offline")].allSatisfy {
+    titleImages(quietTitle($0)).count == 3 && titleText(quietTitle($0)).isEmpty
+}, "relay and failure indicators remain visible without latency")
+check(titleText(quietTitle(linkStates[0], showLatency: true)) == "12ms" &&
+      titleText(quietTitle(linkStates[1], showLatency: true)) == "34ms", "opt-in restores direct and relay latency")
+check(linkStates.allSatisfy { quietTitle($0, showGPU: false).size().width > 0 } &&
+      sampleTitle(0, showLatency: false, count: 0).size().width > 0,
+      "the menu remains accessible without visible GPUs")
+check(titleText(sampleTitle(72, showLatency: false, monitoring: false)) == L("GPU 已暂停"),
+      "paused GPUs do not force a link symbol")
+let inline = sampleTitle(72, showLatency: false)
+let inlineGroups = titleImages(inline)
+check(inline.size().height <= 22 && inlineGroups.map { $0.size.height } == [18, 18],
+      "one horizontal GPU group per host fits the menu bar")
+let allImages = (0..<inline.length).compactMap {
+    (inline.attribute(.attachment, at: $0, effectiveRange: nil) as? NSTextAttachment)?.image
+}
+check(allImages.contains { $0.size == NSSize(width: 10, height: 1) } &&
+      inlineGroups[0].size.width > inlineGroups[1].size.width,
+      "groups have 10pt separation and the shorter reading has a shorter track")
+check(titleImages(sampleTitle(72, compact: true)).map { $0.size.height } == [18, 18] &&
+      titleImages(sampleTitle(72, count: 1)).map { $0.size.height } == [18] &&
+      sampleTitle(72, compact: true).size().width < sampleTitle(72).size().width,
+      "compact layout drops labels and keeps the same reading height")
+check(sampleTitle(72, count: 1).size() == sampleTitle(72, compact: true, count: 1).size(),
+      "one host omits its label even in the full layout")
+for count in [3, 5, 8, 12] {
+    let title = sampleTitle(72, showLatency: false, count: count)
+    check(titleImages(title).count == 2 && titleText(title) == "+\(count - 2)" &&
+          title.size().height <= 22, "only the first two of \(count) hosts are expanded")
+}
+check(sampleTitle(72, count: 5).size() == sampleTitle(72, count: 5, lastLoad: .failed).size(),
+      "folded alert does not resize the title")
+check([GPULoad.offline, .failed].allSatisfy { load in
+    let title = sampleTitle(72, showLatency: false, count: 5, lastLoad: load)
+    return titleText(title) == "+3!" && titleImages(title).allSatisfy { $0.isTemplate }
+}, "a folded failure marks the count without replacing either visible host")
+check(titleText(sampleTitle(72, showLatency: false, count: 4, lastLoad: .unknown)) == "+2" &&
+      titleText(sampleTitle(72, showLatency: false, count: 4, lastLoad: .running)) == "+2",
+      "pending and running hosts do not trigger the folded warning")
+check(titleText(sampleTitle(72, compact: true, showLatency: false, count: 5)) == "+3" &&
+      titleText(sampleTitle(72, showLatency: false, showGPU: false, count: 5)).isEmpty &&
+      titleText(sampleTitle(72, showLatency: false, monitoring: false, count: 5)) == L("GPU 已暂停"),
+      "folded count follows compact, hidden, and paused modes")
+let replayTitles = [0, 9, 10, 99, 100, 999, 1000].map { sampleTitle(Double(min(100, $0)), ms: $0) }
+    + [sampleTitle(45, ms: nil), sampleTitle(45, load: .offline), sampleTitle(45, load: .failed)]
+check(Set(replayTitles.map { $0.size().width }).count == 1, "latency and GPU digit changes keep item width fixed")
+check(titleText(sampleTitle(72, ms: nil)) == "—" && titleText(sampleTitle(72, ms: 1200)) == "1.2s",
+      "missing latency stays distinct from zero, long latency fits the same column")
+check(titleImages(sampleTitle(89.9)).first?.isTemplate == true && titleImages(sampleTitle(90)).first?.isTemplate == false &&
+      titleImages(sampleTitle(99, metric: .memory)).first?.isTemplate == true, "only the selected metric highlights at 90 percent")
+check([GPULoad.offline, .failed].allSatisfy { load in
+    var status = localizedStatus
+    status.load = load
+    return AppDelegate.valueText(status, metric: .utilization) == "-" &&
+           titleImages(sampleTitle(45, load: load)).first?.isTemplate == false
+}, "unavailable GPUs never show a stale value or zero")
+check(titleImages(sampleTitle(72, iconOnly: true)).count == 1 && titleText(sampleTitle(72, showGPU: false)) == "12ms" &&
+      titleImages(sampleTitle(72, showLatency: false)).count == 2 &&
+      titleText(sampleTitle(72, monitoring: false)) == "12ms" + L("GPU 已暂停"), "status display preferences are respected")
+
+check(linkStates.allSatisfy { state in
+    var snapshot = Snapshot()
+    snapshot.state = state
+    let title = AppDelegate.makeTitle(snapshot: snapshot, gpu: [], iconOnly: false, compact: false,
+                                      showLatency: true, showGPU: false)
+    return title.size().height <= 22 && titleImages(title).count == (state.isDirect ? 0 : 1)
+}, "relay, standby, and warning symbols stay visible without GPU readings")
+check(Set([0, 9, 10, 100].map { sampleTitle(Double($0), compact: true).size().width }).count == 1,
+      "compact columns keep a fixed width across 0 to 100 percent")
 let invalidSettings = Settings.parse("""
 [GPU]
 启用监控 = invalid
