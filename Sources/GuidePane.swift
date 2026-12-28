@@ -90,7 +90,7 @@ struct GuidePane: View {
                 .textSelection(.enabled)
                 .padding(.horizontal, 9).padding(.vertical, 5)
                 .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-            Text(L("添加机器，填写显示名和刚才的 SSH 目标。保存后，首次采样成功时会显示 GPU 读数。"))
+            Text(L("添加机器，在「SSH 目标」中选择本机别名或手动输入 user@host。保存后，首次采样成功时会显示 GPU 读数。"))
             Spacer(minLength: 0)
             if model.draft.gpuMonitoring {
                 Button(model.draft.configuredHosts.isEmpty ? L("添加机器") : L("管理机器")) {

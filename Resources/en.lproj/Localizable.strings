@@ -22,7 +22,7 @@
 "监控 GPU" = "Monitor a GPU";
 "GPU 利用率示例" = "Utilization example";
 "在终端里把 lab 换成 SSH 别名或「用户名@主机」。确认无需输入密码就能看到显卡。" = "Replace lab with an SSH alias or user@host. In Terminal, check for GPUs without a password prompt.";
-"添加机器，填写显示名和刚才的 SSH 目标。保存后，首次采样成功时会显示 GPU 读数。" = "Add a name and the same SSH target. Save to see GPU usage after the first sample.";
+"添加机器，在「SSH 目标」中选择本机别名或手动输入 user@host。保存后，首次采样成功时会显示 GPU 读数。" = "Add a host and choose a local SSH alias or enter user@host. Save to see GPU usage after the first sample.";
 "管理机器" = "Manage Hosts";
 "已暂停 · 查看采样设置" = "Paused · Review Monitoring";
 
@@ -59,7 +59,7 @@
 "主机连接" = "Connection";
 "有未保存的修改" = "Unsaved changes";
 "还原" = "Revert";
-"未填写 SSH 目标" = "Missing SSH target";
+"未填写 SSH 目标" = "No SSH target";
 "添加机器" = "Add Host";
 "删除选中的机器" = "Remove selected host";
 "上移（菜单栏里的顺序）" = "Move up in the menu bar";
@@ -69,7 +69,10 @@
 "显示名" = "Display name";
 "例如 A" = "e.g. A";
 "SSH 目标" = "SSH target";
-"SSH 别名或 user@host" = "SSH alias or user@host";
+"选择 SSH 别名或输入 user@host" = "Choose an alias or enter user@host";
+"本机 SSH 别名" = "Local SSH aliases";
+"没有找到本机别名，可直接输入 SSH 目标" = "No aliases found. Enter an SSH target manually.";
+"已添加" = "Already added";
 "启用监控" = "Monitor this host";
 "显示名用于菜单栏，SSH 目标需支持免密登录。" = "Use a short menu bar name and passwordless SSH.";
 "单卡判定阈值" = "Per-GPU thresholds";

@@ -30,7 +30,7 @@ After you see `OK`, unzip and move `NodeBar.app` to Applications. The app is ad 
 Starting with v1.2, NodeBar follows your system language. Choose English or Simplified Chinese in Preferences → Language.
 
 - **Connection** — Sign in to Tailscale, then select automatic tracking or pin a peer under Preferences → Monitoring → Monitored Peer. NodeBar also detects RustDesk sessions and relays. Open the menu to check latency, or enable **Show link latency in the menu bar** in Preferences → General.
-- **GPU** — Check that you can run `nvidia-smi` over non-interactive SSH. Click **Add GPU Host…** and enter a display name and SSH alias. Fresh installs have no preset hosts.
+- **GPU** — Check that you can run `nvidia-smi` over non-interactive SSH. Click **Add GPU Host…** and choose an alias from `~/.ssh/config` in the **SSH target** dropdown or enter `user@host`. Review the display name and save. Fresh installs have no preset hosts.
 - **Pause** — Hiding GPU readings keeps sampling active. In Preferences → Monitoring, turn off **Monitor GPUs in the background** and save to stop sampling and reconnects.
 
 ## Training processes and notes

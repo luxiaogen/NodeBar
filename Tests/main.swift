@@ -27,6 +27,60 @@ func write(_ contents: String, _ file: String) {
 }
 
 check(AppLanguage.selection == .system, "fresh install follows the system")
+do {
+    let ssh = home + "/.ssh"
+    let config = ssh + "/config"
+    check(SSHAliases.read().isEmpty, "missing SSH configuration leaves manual input available")
+    try fm.createDirectory(atPath: ssh + "/config.d", withIntermediateDirectories: true)
+    write("""
+        # Host hidden
+        Include config.d/*.conf "extra hosts" missing.conf
+        hOsT = alpha lab-01 "lab-02" !ignored *.example gpu-? * -option # ignored
+          HostName local.example
+          IdentityFile ~/.ssh/id_example
+        Match exec "touch \(home)/executed"
+          User demo
+        Host alpha
+        """, config)
+    write("Host next", ssh + "/config.d/02.conf")
+    write("Include ~/.ssh/config\nHost=first alpha", ssh + "/config.d/01.conf")
+    write("Host unused", ssh + "/config.d/03.txt")
+    write("Host extra", ssh + "/extra hosts")
+    write("Host secret", ssh + "/id_example")
+    let aliases = SSHAliases.read()
+    check(aliases == ["first", "alpha", "next", "extra", "lab-01", "lab-02"],
+          "SSH config order, comments, multi-host, static includes, cycles, patterns and duplicates")
+    check(!fm.fileExists(atPath: home + "/executed"), "alias discovery never runs Match exec")
+    write("Host new-lab", ssh + "/extra hosts")
+    check(SSHAliases.read().contains("new-lab"), "reopening picks up edits to included files")
+    write("  Include = \"\(ssh)/extra hosts\" id_example *.pem\nHost *.lab !lab -x ?\n", config)
+    write("Host secret", ssh + "/example.pem")
+    check(SSHAliases.read() == ["new-lab"], "absolute include skips key files and ignores wildcard hosts")
+    write("Host lab-01 lab-02 lab-01\nHost lab-03", config)
+    check(SSHAliases.read() == ["lab-01", "lab-02", "lab-03"], "deduplicates without sorting aliases")
+    var host = GPUHost(label: L("新机器"), ssh: "")
+    var existing = GPUHost(label: "Lab", ssh: " lab-01 ")
+    existing.enabled = false
+    let taken = SSHAliases.taken(in: [host, existing], except: host.id)
+    check(taken == ["lab-01"], "disabled machines also reserve their SSH targets")
+    check(SSHAliases.matches(aliases, query: "LAB", taken: taken) == ["lab-02", "lab-01"],
+          "filter ignores case and lists unavailable aliases last")
+    SSHAliases.select("lab-01", for: &host, taken: taken)
+    check(host.ssh.isEmpty, "cannot select an already configured target")
+    SSHAliases.select("lab-02", for: &host, taken: taken)
+    check(host.label == "lab-02" && host.ssh == "lab-02", "selection fills the default display name")
+    check(!SSHAliases.taken(in: [host, existing], except: host.id).contains("lab-02"),
+          "current host is excluded from duplicate checks")
+    host.label = "Custom"
+    SSHAliases.select("first", for: &host, taken: taken)
+    check(host.label == "Custom" && host.ssh == "first", "selection preserves custom display name")
+    host.ssh = "user@lab.example"
+    var manual = AppSettings()
+    manual.configuredHosts = [host]
+    check(SSHAliases.matches(aliases, query: host.ssh, taken: taken).isEmpty &&
+          Settings.parse(Settings.render(manual)).0.hosts.first?.ssh == host.ssh,
+          "manual target outside suggestions round-trips")
+}
 check(AppLanguage.system.resolve(["zh-Hans-CN"]) == .chinese &&
       AppLanguage.system.resolve(["zh-Hant-TW"]) == .chinese &&
       AppLanguage.system.resolve(["fr-FR", "en-US"]) == .english &&
@@ -45,6 +99,8 @@ let linkStates: [LinkState] = [.direct(endpoint: "demo", ms: 12), .relay(region:
 let prefs = PreferencesModel()
 prefs.draft.archiveEnabled = true
 prefs.language = .english
+check(L("本机 SSH 别名") == "Local SSH aliases" && L("已添加") == "Already added",
+      "alias picker follows English preferences")
 check(AppLanguage.selection == .english && PreferencesModel().language == .english, "manual choice persists")
 check(prefs.isDirty && prefs.draft.archiveEnabled && prefs.validationErrors.first == "Choose an archive folder.",
       "switching language preserves unsaved preferences")

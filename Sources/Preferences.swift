@@ -399,7 +399,8 @@ private struct MachinesPane: View {
             Divider()
 
             if let index {
-                HostEditor(host: model.binding(for: hosts[index]))
+                HostEditor(host: model.binding(for: hosts[index]),
+                           taken: SSHAliases.taken(in: hosts, except: hosts[index].id))
                     .id(hosts[index].id)
             } else {
                 VStack(spacing: 12) {
@@ -425,6 +426,7 @@ private struct MachinesPane: View {
 
 private struct HostEditor: View {
     @Binding var host: GPUHost
+    let taken: Set<String>
     @State private var advanced = false
 
     var body: some View {
@@ -445,15 +447,15 @@ private struct HostEditor: View {
                         .frame(width: 118)
                         VStack(alignment: .leading, spacing: 6) {
                             Text(L("SSH 目标"))
-                            TextField(L("SSH 目标"), text: $host.ssh, prompt: Text(L("SSH 别名或 user@host")))
-                                .font(.system(.body, design: .monospaced))
-                                .help(host.ssh)
+                            SSHTargetField(host: $host, taken: taken)
                         }
                     }
                     .labelsHidden()
+                    .zIndex(1)
                     Text(L("显示名用于菜单栏，SSH 目标需支持免密登录。"))
                         .preferenceNote()
                 }
+                .zIndex(1)
                 Divider()
                 PaneHeading(title: L("单卡判定阈值"), icon: "slider.horizontal.3")
                 thresholds
