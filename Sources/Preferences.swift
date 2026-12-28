@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - 偏好设置窗口
 //
-// 界面语言和链路延迟显示偏好即时保存。其他设置来自设置文件，窗口读取 `Settings.current` 编辑一份草稿，
+// 界面语言、常规选项、节点选择和自动探测即时保存。其他设置来自设置文件，窗口读取 `Settings.current` 编辑一份草稿，
 // 点「保存」后用 `Settings.save` 整体重写文件，热重载链路与手改文件完全相同。
 // 文件被外部修改时，窗口里若没有未保存的改动会自动跟上。
 
@@ -13,7 +13,8 @@ private extension GPUHost {
 }
 
 final class PreferencesModel: ObservableObject {
-    @Published var tab: PreferencesTab = .machines
+    @Published var tab: PreferencesTab = .general
+    @Published private(set) var peers: [TailPeer] = []
     @Published var language = AppLanguage.selection {
         didSet { AppLanguage.selection = language }
     }
@@ -29,6 +30,13 @@ final class PreferencesModel: ObservableObject {
         draft = current
         saved = current
         selectedHost = current.configuredHosts.first?.id
+        if let app = NSApp?.delegate as? AppDelegate {
+            app.$snapshot.map(\.peers)
+                .removeDuplicates { a, b in
+                    a.elementsEqual(b) { $0.ip4 == $1.ip4 && $0.shortName == $1.shortName }
+                }
+                .assign(to: &$peers)
+        }
         observer = NotificationCenter.default.addObserver(
             forName: Settings.didChange, object: nil, queue: .main
         ) { [weak self] _ in self?.externalChange() }
@@ -151,7 +159,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered, defer: false
         )
         window.title = L("NodeBar 偏好设置")
-        window.contentMinSize = NSSize(width: 620, height: 500)
+        window.contentMinSize = NSSize(width: 720, height: 500)
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.contentViewController = NSHostingController(rootView: PreferencesView(model: model))
@@ -207,7 +215,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 // MARK: - 视图
 
 enum PreferencesTab: Hashable {
-    case guide, machines, link, notify, paths
+    case general, machines, link, notify, paths, guide
 }
 
 struct PreferencesView: View {
@@ -217,13 +225,13 @@ struct PreferencesView: View {
         VStack(spacing: 0) {
             if !model.issues.isEmpty { issuesBanner }
             TabView(selection: $model.tab) {
-                GuidePane(model: model)
-                    .tabItem { Label(L("上手指南"), systemImage: "book") }
-                    .tag(PreferencesTab.guide)
+                GeneralPane()
+                    .tabItem { Label(L("常规"), systemImage: "gearshape") }
+                    .tag(PreferencesTab.general)
                 MachinesPane(model: model)
                     .tabItem { Label(L("GPU 机器"), systemImage: "cpu") }
                     .tag(PreferencesTab.machines)
-                LinkPane(settings: $model.draft)
+                LinkPane(settings: $model.draft, peers: model.peers)
                     .tabItem { Label(L("链路与采样"), systemImage: "point.3.connected.trianglepath.dotted") }
                     .tag(PreferencesTab.link)
                 NotifyPane(settings: $model.draft)
@@ -232,6 +240,9 @@ struct PreferencesView: View {
                 PathsPane(settings: $model.draft)
                     .tabItem { Label(L("程序位置"), systemImage: "folder") }
                     .tag(PreferencesTab.paths)
+                GuidePane(model: model)
+                    .tabItem { Label(L("上手指南"), systemImage: "book") }
+                    .tag(PreferencesTab.guide)
             }
             .id(AppLanguage.current)
             Divider()
@@ -572,22 +583,79 @@ private struct NumberRow: View {
     }
 }
 
-// MARK: 链路与采样
+// MARK: 常规
 
-private struct LinkPane: View {
-    @Binding var settings: AppSettings
+private struct GeneralPane: View {
+    @AppStorage("showGPU") private var showGPU = true
+    @AppStorage("compact") private var compact = false
     @AppStorage("showLatency") private var showLatency = false
+    @AppStorage("iconOnly") private var iconOnly = false
+    @AppStorage("ringMetric") private var metric = RingMetric.utilization
+    @State private var launchAtLogin = false
+
+    private var app: AppDelegate? { NSApp.delegate as? AppDelegate }
 
     var body: some View {
         Form {
             Section {
-                Toggle(isOn: $showLatency) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L("在菜单栏显示链路延迟"))
-                        Text(L("立即生效。关闭后仍可在下拉菜单中查看延迟。")).preferenceNote()
+                Toggle(L("登录时自动启动"), isOn: Binding(get: { launchAtLogin }, set: { enabled in
+                    guard let app else { return }
+                    if enabled != app.launchAtLoginEnabled { app.toggleLaunchAtLogin() }
+                    launchAtLogin = app.launchAtLoginEnabled
+                }))
+            } header: { PaneHeading(title: L("启动"), icon: "power") }
+            Section {
+                Toggle(L("显示 GPU"), isOn: $showGPU)
+                    .disabled(iconOnly)
+                Toggle(L("显示主机标签"), isOn: Binding(get: { !compact }, set: { compact = !$0 }))
+                    .disabled(iconOnly || !showGPU)
+                Toggle(L("在菜单栏显示链路延迟"), isOn: $showLatency)
+                    .disabled(iconOnly)
+                Toggle(L("仅显示链路图标"), isOn: $iconOnly)
+                Picker(L("进度条显示"), selection: $metric) {
+                    Text(L("GPU 利用率")).tag(RingMetric.utilization)
+                    Text(L("显存占用")).tag(RingMetric.memory)
+                }
+                .disabled(iconOnly || !showGPU)
+            } header: { PaneHeading(title: L("菜单栏显示"), icon: "menubar.rectangle") } footer: {
+                Text(L("显示选项立即生效。单台机器自动隐藏标签。隐藏 GPU 读数不会停止后台采样。")).preferenceNote()
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .onAppear { launchAtLogin = app?.launchAtLoginEnabled ?? false }
+        .onChange(of: [showGPU, compact, showLatency, iconOnly]) { _ in app?.refreshUI() }
+        .onChange(of: metric) { _ in app?.refreshUI() }
+    }
+}
+
+// MARK: 链路与采样
+
+private struct LinkPane: View {
+    @Binding var settings: AppSettings
+    let peers: [TailPeer]
+    @AppStorage("pinnedPeer") private var pinned = ""
+    @AppStorage("autoProbe") private var autoProbe = true
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(L("监控节点"), selection: $pinned) {
+                    Text(L("自动（跟随活动连接）")).tag("")
+                    if !pinned.isEmpty && !peers.contains(where: { $0.ip4 == pinned }) {
+                        Text(L("%@（当前不可用）", pinned)).tag(pinned)
+                    }
+                    ForEach(peers, id: \.ip4) { peer in
+                        Text(verbatim: "\(RustDesk.peerInfo(for: peer.ip4).alias ?? peer.shortName)  (\(peer.ip4))").tag(peer.ip4)
                     }
                 }
-                .onChange(of: showLatency) { _ in (NSApp.delegate as? AppDelegate)?.refreshUI() }
+                .onChange(of: pinned) { (NSApp.delegate as? AppDelegate)?.pinnedPeerIP = $0 }
+                Toggle(L("自动探测链路"), isOn: $autoProbe)
+                    .onChange(of: autoProbe) { (NSApp.delegate as? AppDelegate)?.autoProbeEnabled = $0 }
+            } header: { PaneHeading(title: L("监控目标"), icon: "scope") } footer: {
+                Text(L("节点选择与自动探测立即生效。关闭自动探测后，仍可在菜单中点「立即刷新」。")).preferenceNote()
+            }
+            Section {
                 NumberRow(title: L("检查间隔"), unit: L("秒"), range: 1...600, step: 1, value: $settings.pollInterval,
                           hint: L("读一次本机 Tailscale / RustDesk 状态，不发任何网络包"))
                 NumberRow(title: L("直连复核间隔"), unit: L("秒"), range: 2...3600, step: 1, value: $settings.directRecheck,

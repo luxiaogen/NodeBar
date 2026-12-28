@@ -225,7 +225,7 @@ func describeGPU(_ status: GPUHostStatus) -> String {
         return "\(status.host.label)=异常(\(status.detail))"
     default:
         let peak = status.peakUtil.map { String(format: "%.0f%%", $0) } ?? "—"
-        return "\(status.host.label)=\(peak)[\(status.load.label)]"
+        return "\(status.host.label)=\(peak)[\(status.displayLabel)]"
     }
 }
 

@@ -27,26 +27,26 @@ After you see `OK`, unzip and move `NodeBar.app` to Applications. The app is ad 
 
 ## Start monitoring
 
-Starting with v1.2, NodeBar follows your system language. Choose English or Simplified Chinese in Preferences → Language. The Chinese labels below also apply to v1.1.
+Starting with v1.2, NodeBar follows your system language. Choose English or Simplified Chinese in Preferences → Language.
 
-- **Connection** — Sign in to Tailscale, then select automatic tracking or pin a peer under 监控节点. NodeBar also detects RustDesk sessions and relays. Open the menu to check latency, or enable **Show link latency in the menu bar** in Preferences → Monitoring.
-- **GPU** — Check that you can run `nvidia-smi` over non-interactive SSH. Click 添加机器… and enter a display name and SSH alias. Fresh installs have no preset hosts.
-- **Pause** — Hiding GPU readings keeps sampling active. Turn off 启用 GPU 后台监控 to stop GPU sampling and reconnects.
+- **Connection** — Sign in to Tailscale, then select automatic tracking or pin a peer under Preferences → Monitoring → Monitored Peer. NodeBar also detects RustDesk sessions and relays. Open the menu to check latency, or enable **Show link latency in the menu bar** in Preferences → General.
+- **GPU** — Check that you can run `nvidia-smi` over non-interactive SSH. Click **Add GPU Host…** and enter a display name and SSH alias. Fresh installs have no preset hosts.
+- **Pause** — Hiding GPU readings keeps sampling active. In Preferences → Monitoring, turn off **Monitor GPUs in the background** and save to stop sampling and reconnects.
 
 ## Training processes and notes
 
 **In the v1.1 source build**, open a GPU host’s submenu to see up to five compute processes ranked by GPU memory, such as `train.py · 7.0 GB · 01:02:03`. Process queries reuse SSH and require `timeout` and `awk` on the host. Restricted `ps` access can limit names and runtimes. Missing details do not affect GPU load detection.
 
-To save one Markdown note per run, enable 实验结束自动归档 under 偏好设置 → 通知与归档, select an existing folder or Obsidian vault and save. This is off by default. Notes include the host alias, first observed start, confirmed end, elapsed time, peak total GPU memory and the short name of the process with the highest GPU memory use. Write failures only go to the log.
+To save one Markdown note per run, enable **Save a note when an experiment ends** under Preferences → Alerts & Log, select an existing folder or Obsidian vault and save. This is off by default. Notes include the host alias, first observed start, confirmed end, elapsed time, peak total GPU memory and the short name of the process with the highest GPU memory use. Write failures only go to the log.
 
 **Completion is inferred per host.** After a busy reading, every GPU must be idle for three consecutive complete samples. Disconnects, missing cards and failed samples reset the count. On shared hosts, check your training logs for the actual outcome.
 
 <details>
 <summary>View menu examples and monitoring diagrams (Chinese)</summary>
 
-A single host appears without a name. With multiple hosts, the menu bar shows the first two in configuration order. `+N` counts the remaining hosts. A red exclamation mark next to the count means one or more are offline or have sampling errors. Open the menu to see all hosts.
+A single host appears without a name. With multiple hosts, the menu bar shows the first two in configuration order. `+N` counts the remaining hosts. A red exclamation mark next to the count means one or more are offline or have sampling errors. The menu lists the first five hosts. Expand **More Hosts** to see the rest.
 
-Compact Layout hides host names. Bars show GPU utilization by default or memory usage if selected. The entire bar turns orange at 90%. A question mark means pending, a red cross means offline, and a red exclamation mark indicates a sampling error.
+Toggle **Show host labels** under Preferences → General. Bars show GPU utilization by default or memory usage if selected. The entire bar turns orange at 90%. A question mark indicates Checking, Low load, or Confirming. Open a host for details. A red cross means offline and a red exclamation mark indicates a sampling error.
 
 [Light and dark menu bars](./assets/readme/menubar-states.png) · [Running, idle, offline and error states](./assets/readme/menu-rows.png)
 
@@ -68,4 +68,4 @@ open build/NodeBar.app
 
 [CI](./.github/workflows/ci.yml) · [Privacy scan](./scripts/check_sensitive.sh) · [Packaging](./scripts/package_release.sh) · [MIT](./LICENSE)
 
-For bug reports use 设置 → 复制诊断信息（已脱敏） to copy redacted diagnostics. Check screenshots and notes for host and script names before sharing.
+For bug reports use **Help & Diagnostics → Copy Redacted Diagnostics** to copy redacted diagnostics. Check screenshots and notes for host and script names before sharing.

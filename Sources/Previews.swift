@@ -8,7 +8,7 @@ func runPreferencesPreview() {
     let controller = PreferencesWindowController.shared
     guard let window = controller.window else { return }
     window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
-    let tabs: [(PreferencesTab, String)] = [(.guide, "guide"), (.machines, "machines"), (.link, "link"), (.notify, "notify"), (.paths, "paths")]
+    let tabs: [(PreferencesTab, String)] = [(.general, "general"), (.guide, "guide"), (.machines, "machines"), (.link, "link"), (.notify, "notify"), (.paths, "paths")]
     for (tab, name) in tabs {
         let model = PreferencesModel()
         model.tab = tab
@@ -62,7 +62,7 @@ func runTitlePreview() {
          [host("A", .idle, 0), host("B", .idle, 2)], true),
         ("中转 · 一台离线", snapshot(.relay(region: "hkg", ms: 48)),
          [host("A", .offline, nil), host("B", .running, 42)], true),
-        ("探测中 · 待定 / 异常", snapshot(.probing),
+        ("探测中 · 低负载 / 读取失败", snapshot(.probing),
          [host("A", .unknown, 21), host("B", .failed, nil)], true),
         ("单台主机", snapshot(.direct(endpoint: "", ms: 12)),
          [host("A", .running, 72)], false),
@@ -140,9 +140,9 @@ func runTitlePreview() {
     let menuItems = [
         host("A", .running, 99),
         host("B", .idle, 4),
-        host("B", .offline, nil),
-        host("B", .failed, nil),
-    ].map { AppDelegate.gpuMenuItem(for: $0).attributedTitle ?? NSAttributedString(string: "") }
+        host("C", .offline, nil),
+        host("D", .failed, nil),
+    ].map { AppDelegate.gpuMenuItem(for: $0) }
 
     let menuRowHeight: CGFloat = 24
     let menuWidth: CGFloat = 300
@@ -164,12 +164,13 @@ func runTitlePreview() {
         ]
         for (blockIndex, block) in menuBlocks.enumerated() {
             block.0?.performAsCurrentDrawingAppearance {
-                for (index, title) in menuItems.enumerated() {
+                for (index, item) in menuItems.enumerated() {
                     let slot = blockIndex * menuItems.count + index
                     let y = menuHeight - CGFloat(slot + 1) * menuRowHeight
                     block.1.setFill()
                     NSRect(x: 0, y: y, width: menuWidth, height: menuRowHeight).fill()
-                    title.draw(at: NSPoint(x: 20, y: y + 6))
+                    item.image?.draw(in: NSRect(x: 16, y: y + 4, width: 16, height: 16))
+                    item.attributedTitle?.draw(at: NSPoint(x: 38, y: y + 4))
                 }
             }
         }

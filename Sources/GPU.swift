@@ -92,6 +92,35 @@ struct GPUHostStatus {
     var experiment: GPUExperiment?
     var busySince: Date? { experiment?.startedAt }
 
+    // 只解释采样结果，不参与实验结束判定。
+    var displayLabel: String {
+        switch load {
+        case .failed: return L("读取失败")
+        case .idle where aboveIdle != nil: return L("低负载")
+        case .unknown:
+            if cards.isEmpty { return L("检测中…") }
+            if experiment != nil { return L("确认中…") }
+            return aboveIdle == nil ? L("检测中…") : L("低负载")
+        default: return load.label
+        }
+    }
+
+    private var aboveIdle: GPUCard? {
+        cards.first { $0.util > host.idleThreshold || $0.memUsed > host.vramIdleThreshold }
+    }
+
+    var loadHint: String? {
+        guard load == .unknown || (load == .idle && aboveIdle != nil) else { return nil }
+        if cards.isEmpty { return L("正在获取 GPU 数据…") }
+        if let card = aboveIdle {
+            if card.memUsed > host.vramIdleThreshold {
+                return L("显存 %@ GB，高于空闲上限 %@ GB。", Format.gb(card.memUsed), Format.gb(host.vramIdleThreshold))
+            }
+            return L("利用率 %@%%，高于空闲上限 %@%%。", Int(card.util.rounded()), Int(host.idleThreshold))
+        }
+        return L("所有卡连续 3 次空闲后确认。")
+    }
+
     /// 多卡取峰值作为该机器的负载代表。
     var peakUtil: Double? { cards.map { $0.util }.max() }
     var memUsed: Double? { cards.isEmpty ? nil : cards.reduce(0) { $0 + $1.memUsed } }
@@ -924,7 +953,7 @@ enum Diagnostics {
             let mode = settings.gpuKeepAlive ? L("常驻连接") : L("每次新连接")
             lines.append(L("GPU 模式=%@ 主机数=%@", mode, settings.hosts.count))
             for (index, status) in statuses.enumerated() {
-                lines.append(L("主机 %@ %@", index + 1, status.load.label))
+                lines.append(L("主机 %@ %@", index + 1, status.displayLabel))
             }
         } else {
             lines.append(L("GPU 已暂停"))

@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 import UserNotifications
 
 /// 菜单事件时间线：子菜单何时展开 / 收起、期间来了哪些更新。
@@ -26,9 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let menu = NSMenu()
     let monitor = LinkMonitor()
     let gpuWatcher = GPUWatcher()
-    private(set) var snapshot = Snapshot()
+    @Published private(set) var snapshot = Snapshot()
     private(set) var gpuStatuses: [GPUHostStatus] = []
-    private(set) var gpuUpdatedAt: Date?
     /// 菜单是否正打开。关着时不重建菜单，只更新状态栏标题——每 2 秒重建一次菜单纯属浪费。
     private var menuIsOpen = false
     /// 上次渲染标题的输入摘要；没变化就不重新生成进度条图片。
@@ -42,23 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         defaults.object(forKey: key) == nil ? value : defaults.bool(forKey: key)
     }
 
-    var iconOnly: Bool {
-        get { defaults.bool(forKey: "iconOnly") }
-        set { defaults.set(newValue, forKey: "iconOnly"); renderStatusItem() }
-    }
+    var iconOnly: Bool { defaults.bool(forKey: "iconOnly") }
     var showLatency: Bool {
         get { defaults.bool(forKey: "showLatency") }
         set { defaults.set(newValue, forKey: "showLatency"); renderStatusItem() }
     }
-    var showGPU: Bool {
-        get { bool("showGPU", default: true) }
-        set { defaults.set(newValue, forKey: "showGPU"); renderStatusItem() }
-    }
+    var showGPU: Bool { bool("showGPU", default: true) }
     /// 紧凑显示时省略机器名。
-    var compact: Bool {
-        get { defaults.bool(forKey: "compact") }
-        set { defaults.set(newValue, forKey: "compact"); renderStatusItem() }
-    }
+    var compact: Bool { defaults.bool(forKey: "compact") }
     /// 进度条代表利用率还是显存。
     var ringMetric: RingMetric {
         get { RingMetric(rawValue: defaults.string(forKey: "ringMetric") ?? "") ?? .utilization }
@@ -108,7 +99,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         gpuWatcher.onUpdate = { [weak self] statuses in
             self?.gpuStatuses = statuses
-            self?.gpuUpdatedAt = statuses.isEmpty ? nil : Date()
             self?.refreshUI()
         }
         gpuWatcher.onEvent = { event in
@@ -172,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var pendingRefresh = false
 
     func refreshUI() {
-        // 二级菜单展开时什么都不动：顶层行的文字（「已跑 3分12秒」「更新于 5秒前」）一变，
+        // 二级菜单展开时什么都不动：顶层行的读数一变，
         // 菜单宽度就跟着变，AppKit 重新布局时会把展开的子菜单收起；状态栏标题变宽同理。
         // 只复用菜单项对象不够——实测仍会收起。等子菜单关掉再补上这次更新。
         if menuIsOpen && !openSubmenus.isEmpty {
@@ -194,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         // 摘要只取影响画面的输入；进度条比例取到 1%，更细的变化肉眼看不出。
         let gpuKey = gpuStatuses.map { status in
             let percent = Int((status.ringProgress(metric) ?? -1) * 100)
-            return "\(status.host.label):\(status.load.label):\(percent):\(AppDelegate.valueText(status, metric: metric))"
+            return "\(status.host.label):\(status.displayLabel):\(percent):\(AppDelegate.valueText(status, metric: metric))"
         }.joined(separator: ",")
         let key = [
             snapshot.state.kind, String(Settings.current.gpuMonitoring),
@@ -222,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             if !iconOnly && showGPU {
                 if Settings.current.gpuMonitoring {
                     summary += gpuStatuses.map {
-                        "\($0.host.label) \($0.load.label) \(AppDelegate.valueText($0, metric: metric))"
+                        "\($0.host.label) \($0.displayLabel) \(AppDelegate.valueText($0, metric: metric))"
                     }
                 } else {
                     summary.append(L("GPU 已暂停"))
@@ -238,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func tooltip() -> String {
         var lines = ["NodeBar"]
         if !snapshot.peerIP.isEmpty { lines.append(L("节点：%@ %@", snapshot.peerLabel, snapshot.peerIP)) }
-        lines.append(linkSummary())
+        lines.append(linkSummary(snapshot))
         if !Settings.current.gpuMonitoring { lines.append(L("GPU 已暂停")); return lines.joined(separator: "\n") }
         for status in gpuStatuses {
             lines.append(AppDelegate.gpuMenuLine(status))
@@ -246,20 +236,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return lines.joined(separator: "\n")
     }
 
-    func linkSummary() -> String {
+    func linkSummary(_ snapshot: Snapshot) -> String {
         let since = snapshot.stateSince.map { L(" · 已持续 %@", Format.duration(Date().timeIntervalSince($0))) } ?? ""
         switch snapshot.state {
         case .direct(_, let ms):
-            let latency = ms.map { " · \($0)ms" } ?? ""
-            return L("直连（打洞成功）%@%@", latency, since)
+            let latency = ms.map { " · \($0) ms" } ?? ""
+            return L("直连%@%@", latency, since)
         case .relay(let region, let ms):
-            let cause = snapshot.rdRelay == nil ? "DERP(\(region))" : L("RustDesk 中继")
-            let latency = ms.map { " · \($0)ms" } ?? ""
+            let cause = snapshot.rdRelay == nil ? "Tailscale (\(region))" : L("RustDesk 中继")
+            let latency = ms.map { " · \($0) ms" } ?? ""
             return L("中转 %@%@%@", cause, latency, since)
         case .probing:
             return L("探测中…")
         case .idle:
-            return L("待机（无活动连接，不发探测包）")
+            return L("待机 · 当前没有活动连接")
         case .unavailable(let reason):
             return L(reason)
         case .notInstalled:
@@ -317,12 +307,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func rebuildMenu() {
         building = NSMenu()
         building.autoenablesItems = false
-        populateMenu()
+        populateMenu(snapshot: snapshot, gpu: gpuStatuses, settings: Settings.current, issues: Settings.issues)
         menu.autoenablesItems = false
         AppDelegate.syncMenu(menu, from: building)
         building = NSMenu()
         // 子菜单也要回调到这里，才知道它们何时展开 / 收起。
-        for item in menu.items { item.submenu?.delegate = self }
+        observeSubmenus(menu)
+    }
+
+    private func observeSubmenus(_ parent: NSMenu) {
+        for child in parent.items.compactMap(\.submenu) {
+            child.delegate = self
+            observeSubmenus(child)
+        }
     }
 
     /// 菜单项的身份：显式 identifier 优先，其次「动作 + 参数」，再次「带子菜单的标题」。

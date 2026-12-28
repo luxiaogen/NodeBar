@@ -20,26 +20,30 @@ extension AppDelegate {
         return item
     }
 
-    /// 次要信息行：缩进、灰色、略小，不可点。
-    private static func detailItem(_ text: String, symbol name: String? = nil) -> NSMenuItem {
+    /// 只读数据用系统文本标签，避免 NSMenu 把显存和进程读数淡化成禁用色。
+    private static func detailItem(_ text: String) -> NSMenuItem {
         let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
         item.isEnabled = false
-        item.indentationLevel = 1
-        item.attributedTitle = NSAttributedString(string: text, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ])
-        if let name { item.image = symbol(name) }
+        let label = NSTextField(labelWithString: text)
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingMiddle
+        label.sizeToFit()
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: min(480, ceil(label.frame.width) + 32), height: 22))
+        label.frame = row.bounds.insetBy(dx: 14, dy: 3)
+        label.autoresizingMask = [.width]
+        label.toolTip = text
+        row.addSubview(label)
+        item.view = row
         return item
     }
 
     private func actionItem(_ title: String, _ action: Selector, symbol name: String? = nil,
-                            key: String = "", object: Any? = nil, on: Bool? = nil) -> NSMenuItem {
+                            key: String = "", object: Any? = nil) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.target = self
         item.representedObject = object
         if let name { item.image = AppDelegate.symbol(name) }
-        if let on { item.state = on ? .on : .off }
         return item
     }
 
@@ -50,67 +54,85 @@ extension AppDelegate {
         return icon
     }
 
-    func populateMenu() {
-
-        appendIssuesSection()
-        appendLinkSection()
-        appendGPUSection()
+    func populateMenu(snapshot: Snapshot, gpu: [GPUHostStatus], settings: AppSettings, issues: [SettingsIssue]) {
+        building.addItem(linkItem(snapshot))
+        appendGPUSection(gpu, settings: settings)
 
         building.addItem(.separator())
-        building.addItem(actionItem(L("立即检测"), #selector(refreshNow), symbol: "arrow.clockwise", key: "r"))
-        building.addItem(peerPickerItem())
-        building.addItem(displayOptionsItem())
-        building.addItem(notificationOptionsItem())
-
-        building.addItem(.separator())
-        let settings = Settings.current
+        building.addItem(actionItem(L("立即刷新"), #selector(refreshNow), symbol: "arrow.clockwise", key: "r"))
         let rustDesk = actionItem(L("打开 RustDesk"), #selector(openRustDesk))
         rustDesk.image = AppDelegate.appIcon(settings.resolvedRustDeskApp)
         building.addItem(rustDesk)
         let tailscale = actionItem(L("打开 Tailscale"), #selector(openTailscale))
         tailscale.image = AppDelegate.appIcon(settings.resolvedTailscaleApp)
         building.addItem(tailscale)
-        building.addItem(settingsItem())
 
+        building.addItem(.separator())
+        building.addItem(actionItem(L("偏好设置…"), #selector(openPreferences), symbol: "gearshape", key: ","))
+        building.addItem(helpItem(issues))
         building.addItem(.separator())
         let quit = NSMenuItem(title: L("退出 NodeBar"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.image = AppDelegate.symbol("power")
         building.addItem(quit)
     }
 
-    /// 设置文件有问题时置顶提示，并能直接点开文件改。
-    private func appendIssuesSection() {
-        let issues = Settings.issues
-        guard !issues.isEmpty else { return }
-        let item = NSMenuItem(title: L("设置文件有 %@ 处问题", issues.count), action: nil, keyEquivalent: "")
-        item.identifier = NSUserInterfaceItemIdentifier("issues")
-        item.image = AppDelegate.symbol("exclamationmark.triangle.fill")
-        item.image?.isTemplate = false
+    private func helpItem(_ issues: [SettingsIssue]) -> NSMenuItem {
+        let item = NSMenuItem(title: L("帮助与诊断"), action: nil, keyEquivalent: "")
+        item.image = AppDelegate.symbol(issues.isEmpty ? "questionmark.circle" : "exclamationmark.triangle")
         let sub = NSMenu()
         sub.autoenablesItems = false
-        for issue in issues.prefix(20) {
-            let line = NSMenuItem(title: issue.text, action: nil, keyEquivalent: "")
-            line.isEnabled = false
-            sub.addItem(line)
+        if !issues.isEmpty {
+            sub.addItem(AppDelegate.sectionHeader(L("设置文件有 %@ 处问题", issues.count)))
+            for issue in issues.prefix(20) { sub.addItem(AppDelegate.detailItem(issue.text)) }
+            sub.addItem(actionItem(L("打开偏好设置…"), #selector(openPreferences), symbol: "gearshape"))
+            sub.addItem(.separator())
         }
+        sub.addItem(actionItem(L("上手指南…"), #selector(openGuide), symbol: "book"))
         sub.addItem(.separator())
-        sub.addItem(actionItem(L("打开偏好设置…"), #selector(openPreferences), symbol: "slider.horizontal.3"))
+        sub.addItem(actionItem(L("复制诊断信息（已脱敏）"), #selector(copyDiagnostics), symbol: "stethoscope"))
+        sub.addItem(actionItem(L("重新载入设置"), #selector(reloadSettings), symbol: "arrow.triangle.2.circlepath"))
         item.submenu = sub
-        building.addItem(item)
-        building.addItem(.separator())
+        return item
     }
 
-    private func appendLinkSection() {
-        building.addItem(AppDelegate.sectionHeader(L("远程链路")))
+    private func linkItem(_ snapshot: Snapshot) -> NSMenuItem {
+        let session = snapshot.rdRelay ?? snapshot.rdSession
+        let named = !snapshot.peerLabel.isEmpty && snapshot.peerLabel != "—" && snapshot.peerLabel != snapshot.peerIP
+        let name: String
+        switch snapshot.state {
+        case .notInstalled, .noPeers: name = "Tailscale"
+        default: name = session != nil ? "RustDesk" : (named ? snapshot.peerLabel : "Tailscale")
+        }
+        let state: String
+        let icon: String
+        switch snapshot.state {
+        case .unavailable: state = L("无法检测"); icon = "exclamationmark.triangle"
+        case .notInstalled: state = L("未安装"); icon = "exclamationmark.triangle"
+        case .relay: state = L("中转"); icon = "arrow.triangle.branch"
+        default: state = AppDelegate.badge(for: snapshot.state).text; icon = "link"
+        }
+        let latency = AppDelegate.latency(of: snapshot.state).map { " · \($0) ms" } ?? ""
+        let title = "\(name) · \(state)\(latency)"
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.identifier = NSUserInterfaceItemIdentifier("peer")
+        item.image = AppDelegate.symbol(icon)
+        item.attributedTitle = NSAttributedString(string: title, attributes: [.font: AppDelegate.menuFont])
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        if named { sub.addItem(AppDelegate.sectionHeader(snapshot.peerLabel)) }
+        sub.addItem(AppDelegate.detailItem(linkSummary(snapshot)))
+        if let session {
+            sub.addItem(AppDelegate.detailItem("RustDesk · \(session.kind.label) · \(session.remoteHost):\(session.remotePort)"))
+        } else {
+            sub.addItem(AppDelegate.detailItem(L("RustDesk 未连接")))
+        }
+        if let history = snapshot.history {
+            sub.addItem(AppDelegate.detailItem(L("上次检测 · %@ · %@ 个节点在线", Format.ago(history.date), history.online)))
+        }
+        if !autoProbeEnabled { sub.addItem(AppDelegate.detailItem(L("自动探测已关闭"))) }
 
-        let (color, _) = AppDelegate.badge(for: snapshot.state)
-        let name = snapshot.peerIP.isEmpty ? L("暂无目标节点") : "\(snapshot.peerLabel)  \(snapshot.peerIP)"
-        let peerItem = NSMenuItem(title: name, action: nil, keyEquivalent: "")
-        peerItem.identifier = NSUserInterfaceItemIdentifier("peer")   // 标题随状态变，身份不能跟着变
-        peerItem.attributedTitle = AppDelegate.attributedMenuLine(name, color: color)
         if !snapshot.peerIP.isEmpty {
-            let sub = NSMenu()
-            sub.autoenablesItems = false
+            sub.addItem(.separator())
             sub.addItem(actionItem(L("用 RustDesk 连接"), #selector(connectRustDesk(_:)),
                                    symbol: "display", object: snapshot.peerIP))
             sub.addItem(actionItem(L("复制 IP（%@）", snapshot.peerIP), #selector(copyText(_:)),
@@ -120,147 +142,138 @@ extension AppDelegate {
                 sub.addItem(actionItem(L("复制域名（%@）", trimmed), #selector(copyText(_:)),
                                        symbol: "link", object: trimmed))
             }
-            peerItem.submenu = sub
-        } else {
-            peerItem.isEnabled = false
         }
-        building.addItem(peerItem)
-
-        building.addItem(AppDelegate.detailItem(linkSummary()))
-        if let history = snapshot.history {
-            building.addItem(AppDelegate.detailItem(L("历史记录 · %@有 %@ 个节点在线", Format.ago(history.date), history.online)))
+        var details: [String] = []
+        if case .direct(let endpoint, _) = snapshot.state, !endpoint.isEmpty {
+            details.append(L("连接地址 %@", endpoint))
         }
-        if case .direct(let endpoint, _) = snapshot.state {
-            building.addItem(AppDelegate.detailItem(L("路径 %@", endpoint)))
+        if let relay = snapshot.relayServer { details.append(L("服务器 %@", relay)) }
+        if !details.isEmpty {
+            sub.addItem(.separator())
+            for text in details { sub.addItem(Self.detailItem(text)) }
         }
-        if case .relay = snapshot.state, snapshot.rdRelay == nil {
-            building.addItem(AppDelegate.detailItem(L("NAT 打洞未成功，流量经 Tailscale 中继转发")))
-        }
-        if let session = snapshot.rdSession {
-            building.addItem(AppDelegate.detailItem("RustDesk \(session.kind.label) → \(session.remoteHost):\(session.remotePort)"))
-        } else {
-            building.addItem(AppDelegate.detailItem(L("RustDesk 未连接")))
-        }
-        if let relay = snapshot.relayServer {
-            building.addItem(AppDelegate.detailItem(L("服务器 %@", relay)))
-        }
-        if !autoProbeEnabled {
-            building.addItem(AppDelegate.detailItem(L("自动探测已关闭（设置 ▸ 自动探测）")))
-        }
+        item.submenu = sub
+        return item
     }
 
     // MARK: - GPU 菜单区
 
-    private func appendGPUSection() {
-        building.addItem(.separator())
-        let enabled = Settings.current.gpuMonitoring
-        let updated = (enabled ? gpuUpdatedAt : nil).map { L(" · 更新于 %@", Format.ago($0)) } ?? ""
-        building.addItem(AppDelegate.sectionHeader("GPU\(updated)"))
-
-        building.addItem(actionItem(L("启用 GPU 后台监控"), #selector(toggleMonitoring), on: enabled))
-        if !enabled {
-            building.addItem(AppDelegate.detailItem(L("已暂停，SSH 采样已停止")))
-            building.addItem(actionItem(L("管理机器…"), #selector(openMachines), symbol: "gearshape"))
+    private func appendGPUSection(_ gpu: [GPUHostStatus], settings: AppSettings) {
+        guard settings.gpuMonitoring else {
+            building.addItem(actionItem(L("GPU 监控已暂停…"), #selector(openMonitoring), symbol: "pause.circle"))
             return
         }
-        if Settings.current.hosts.isEmpty {
-            building.addItem(AppDelegate.detailItem(L("还没有要监控的机器")))
-            building.addItem(actionItem(L("添加机器…"), #selector(openMachines), symbol: "plus"))
+        let hosts = settings.hosts
+        guard !hosts.isEmpty else {
+            let title = settings.configuredHosts.isEmpty ? L("添加 GPU 机器…") : L("管理机器…")
+            building.addItem(actionItem(title, #selector(openMachines), symbol: "plus"))
             return
         }
-        if gpuStatuses.isEmpty {
-            building.addItem(AppDelegate.detailItem(L("首次采样中…")))
-            return
-        }
-        for status in gpuStatuses {
-            building.addItem(gpuHostItem(status))
+        // 首次采样可能乱序返回，按配置顺序为仍在检测的机器保留位置。
+        let byTarget = Dictionary(uniqueKeysWithValues: gpu.map { ($0.host.ssh, $0) })
+        let statuses = hosts.map { byTarget[$0.ssh] ?? GPUHostStatus(host: $0) }
+        let visible = statuses.prefix(5)
+        let remaining = statuses.dropFirst(5)
+        let visibleWidth = Self.labelWidth(visible)
+        for row in visible { building.addItem(gpuHostItem(row, labelWidth: visibleWidth)) }
+        if !remaining.isEmpty {
+            let title = remaining.count == 1 ? L("其余 1 台机器") : L("其余 %@ 台机器", remaining.count)
+            let more = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            more.identifier = NSUserInterfaceItemIdentifier("moreHosts")
+            let alert = remaining.contains { $0.load == .offline || $0.load == .failed }
+            more.image = Self.symbol(alert ? "exclamationmark.triangle" : "ellipsis.circle")
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            let width = Self.labelWidth(remaining)
+            for row in remaining { sub.addItem(gpuHostItem(row, labelWidth: width)) }
+            more.submenu = sub
+            building.addItem(more)
         }
     }
 
-    /// 机器行：一行概览，子菜单里放逐卡明细与操作。
-    private func gpuHostItem(_ status: GPUHostStatus) -> NSMenuItem {
-        let item = AppDelegate.gpuMenuItem(for: status, metric: ringMetric)
+    private func gpuHostItem(_ status: GPUHostStatus, labelWidth: CGFloat) -> NSMenuItem {
+        let item = Self.gpuMenuItem(for: status, metric: ringMetric, labelWidth: labelWidth)
         item.identifier = NSUserInterfaceItemIdentifier("gpu|\(status.host.label)|\(status.host.ssh)")
         item.isEnabled = true
+        let host = status.host
         let sub = NSMenu()
         sub.autoenablesItems = false
-
+        sub.addItem(Self.sectionHeader("\(host.label) · \(status.displayLabel)"))
         if status.load == .offline || status.load == .failed {
-            sub.addItem(AppDelegate.detailItem(status.detail.description))
+            sub.addItem(Self.detailItem(status.detail.description))
             if let seen = status.updatedAt {
-                sub.addItem(AppDelegate.detailItem(L("最后一次取到数据：%@", Format.ago(seen))))
+                sub.addItem(Self.detailItem(L("最后一次取到数据：%@", Format.ago(seen))))
             }
         } else {
             for card in status.cards {
-                sub.addItem(AppDelegate.detailItem(String(
+                sub.addItem(Self.detailItem(String(
                     format: L("卡%d  %@ · %.0f%% · %@/%@ GB"),
                     card.index, card.name as NSString, card.util,
                     Format.gb(card.memUsed) as NSString, Format.gb(card.memTotal) as NSString
                 )))
             }
             if let since = status.busySince {
-                sub.addItem(AppDelegate.detailItem(L("本轮已运行 %@", Format.duration(Date().timeIntervalSince(since)))))
+                sub.addItem(Self.detailItem(L("本轮已运行 %@", Format.duration(Date().timeIntervalSince(since)))))
             }
+            if let hint = status.loadHint { sub.addItem(Self.detailItem(hint)) }
             if !status.processes.isEmpty {
                 sub.addItem(.separator())
-                sub.addItem(AppDelegate.sectionHeader(L("计算进程 · 显存 · 已运行")))
+                sub.addItem(Self.sectionHeader(L("活跃进程 · 显存 · 已运行")))
                 for process in status.processes.prefix(5) {
-                    sub.addItem(AppDelegate.detailItem(process.menuLine))
+                    sub.addItem(Self.detailItem(process.menuLine))
                 }
                 if status.processes.count > 5 {
-                    sub.addItem(AppDelegate.detailItem(L("另有 %@ 个进程", status.processes.count - 5)))
+                    sub.addItem(Self.detailItem(L("另有 %@ 个进程", status.processes.count - 5)))
                 }
-                sub.addItem(.separator())
             }
         }
-        let host = status.host
-        sub.addItem(AppDelegate.detailItem(
-            L("单卡阈值：利用率 ≥%@%% 或显存 ≥%@GB 为运行中", Int(host.busyThreshold), Format.gb(host.vramBusyThreshold))
-        ))
         sub.addItem(.separator())
         sub.addItem(actionItem(L("在%@中 SSH 登录", Settings.current.sshTerminal.displayName), #selector(sshLogin(_:)), symbol: "terminal", object: host.ssh))
-        sub.addItem(actionItem(L("复制 ssh %@", host.ssh), #selector(copyText(_:)),
-                               symbol: "doc.on.doc", object: "ssh \(host.ssh)"))
-        sub.addItem(actionItem(L("立即刷新 GPU"), #selector(refreshGPU), symbol: "arrow.clockwise"))
+        sub.addItem(actionItem(L("复制 SSH 命令"), #selector(copyText(_:)), symbol: "doc.on.doc", object: "ssh \(host.ssh)"))
+        sub.addItem(actionItem(L("刷新 GPU"), #selector(refreshGPU), symbol: "arrow.clockwise"))
+        sub.addItem(.separator())
+        sub.addItem(Self.detailItem(L("运行：任一卡 ≥%@%% 或显存 ≥%@ GB", Int(host.busyThreshold), Format.gb(host.vramBusyThreshold))))
+        sub.addItem(Self.detailItem(L("空闲：每张卡 ≤%@%% 且显存 ≤%@ GB", Int(host.idleThreshold), Format.gb(host.vramIdleThreshold))))
+        if let date = status.updatedAt, status.load != .offline, status.load != .failed {
+            sub.addItem(Self.detailItem(L("更新于 %@", Format.ago(date))))
+        }
         item.submenu = sub
         return item
     }
 
-    /// 菜单行的统一构造：状态色只落在行首圆点上，正文用系统标签色。
-    ///
-    /// 不给整行着色——整行着色在浅色菜单背景上对比度过低（实测浅橙几乎糊成一片），
-    /// 而颜色在这里本是冗余信息（同一行已写明「运行中／空闲」），不该为它牺牲可读性。
-    static func attributedMenuLine(_ text: String, color: NSColor) -> NSAttributedString {
-        let line = NSMutableAttributedString(string: "●", attributes: [
-            .foregroundColor: color,
-            .font: NSFont.systemFont(ofSize: 9, weight: .bold),
-        ])
-        line.append(NSAttributedString(string: " " + text, attributes: [
-            .foregroundColor: NSColor.labelColor,
-            .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular),
-        ]))
-        return line
-    }
+    private static let menuFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular)
 
-    static func gpuMenuItem(for status: GPUHostStatus, metric: RingMetric = .utilization) -> NSMenuItem {
-        let item = NSMenuItem(title: gpuMenuLine(status), action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        item.attributedTitle = attributedMenuLine(gpuMenuLine(status), color: gpuMenuColor(status, metric: metric))
-        return item
+    private static func labelWidth(_ rows: ArraySlice<GPUHostStatus>) -> CGFloat {
+        let width = rows.map { ($0.host.label as NSString).size(withAttributes: [.font: menuFont]).width }.max() ?? 0
+        return ceil(max(16, width))
     }
 
     static func gpuMenuLine(_ status: GPUHostStatus) -> String {
-        guard status.load != .offline, status.load != .failed else {
-            return "\(status.host.label)  \(status.load.label) (\(status.detail))"
+        guard status.load != .offline, status.load != .failed, let peak = status.peakUtil, let used = status.memUsed else {
+            return "\(status.host.label)\t—\t\(status.displayLabel)"
         }
-        let peak = status.peakUtil.map { String(format: "%.0f%%", $0) } ?? "—"
-        let cards = status.cards.count > 1 ? L("（%@ 卡峰值）", status.cards.count) : ""
-        let memory = status.memUsed.map { used in
-            status.memTotal.map { " · \(Format.gb(used))/\(Format.gb($0)) GB" } ?? ""
-        } ?? ""
-        let ran = (status.load == .running ? status.busySince : nil)
-            .map { L(" · 已跑 %@", Format.duration(Date().timeIntervalSince($0))) } ?? ""
-        return "\(status.host.label)  \(peak)\(cards) · \(status.load.label)\(memory)\(ran)"
+        return "\(status.host.label)\t\(Int(peak.rounded()))%\t\(status.displayLabel)\t\(Format.gb(used)) GB"
+    }
+
+    static func gpuMenuItem(for status: GPUHostStatus, metric: RingMetric = .utilization, labelWidth: CGFloat = 16) -> NSMenuItem {
+        let line = gpuMenuLine(status)
+        let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        let paragraph = NSMutableParagraphStyle()
+        let stateWidth: CGFloat = AppLanguage.current == .english ? 92 : 64
+        paragraph.tabStops = [
+            NSTextTab(textAlignment: .right, location: labelWidth + 44),
+            NSTextTab(textAlignment: .left, location: labelWidth + 58),
+            NSTextTab(textAlignment: .right, location: labelWidth + 58 + stateWidth + 58)
+        ]
+        item.attributedTitle = NSAttributedString(string: line, attributes: [.font: menuFont, .paragraphStyle: paragraph])
+        let color = gpuMenuColor(status, metric: metric)
+        item.image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 4.5, dy: 4.5)).fill()
+            return true
+        }
+        return item
     }
 
     private static func gpuMenuColor(_ status: GPUHostStatus, metric: RingMetric) -> NSColor {
@@ -271,92 +284,6 @@ extension AppDelegate {
         }
     }
 
-    // MARK: - 子菜单
-
-    private func peerPickerItem() -> NSMenuItem {
-        let item = NSMenuItem(title: L("监控节点"), action: nil, keyEquivalent: "")
-        item.image = AppDelegate.symbol("scope")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        sub.addItem(actionItem(L("自动（跟随活动连接）"), #selector(pinAuto), on: pinnedPeerIP.isEmpty))
-        sub.addItem(.separator())
-        if snapshot.peers.isEmpty {
-            let text: String
-            switch snapshot.state {
-            case .unavailable, .notInstalled, .noPeers: text = linkSummary()
-            default: text = L("没有在线的 Tailscale 节点")
-            }
-            sub.addItem(AppDelegate.detailItem(text))
-        }
-        for peer in snapshot.peers {
-            let alias = RustDesk.peerInfo(for: peer.ip4).alias
-            sub.addItem(actionItem("\(alias ?? peer.shortName)  (\(peer.ip4))", #selector(pinPeer(_:)),
-                                   object: peer.ip4, on: pinnedPeerIP == peer.ip4))
-        }
-        item.submenu = sub
-        return item
-    }
-
-    private func displayOptionsItem() -> NSMenuItem {
-        let item = NSMenuItem(title: L("菜单栏显示"), action: nil, keyEquivalent: "")
-        item.image = AppDelegate.symbol("menubar.rectangle")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        sub.addItem(actionItem(L("紧凑显示"), #selector(toggleCompact), on: compact))
-        sub.addItem(actionItem(L("显示延迟"), #selector(toggleLatency), on: showLatency))
-        sub.addItem(actionItem(L("显示 GPU"), #selector(toggleShowGPU), on: showGPU))
-        sub.addItem(actionItem(L("仅显示链路图标"), #selector(toggleIconOnly), on: iconOnly))
-        sub.addItem(.separator())
-        sub.addItem(AppDelegate.sectionHeader(L("进度条指标")))
-        sub.addItem(actionItem(L("GPU 利用率（此刻在不在算）"), #selector(setRingMetric(_:)),
-                               object: RingMetric.utilization.rawValue, on: ringMetric == .utilization))
-        sub.addItem(actionItem(L("显存占用（实验还在不在）"), #selector(setRingMetric(_:)),
-                               object: RingMetric.memory.rawValue, on: ringMetric == .memory))
-        item.submenu = sub
-        return item
-    }
-
-    private func notificationOptionsItem() -> NSMenuItem {
-        let settings = Settings.current
-        let item = NSMenuItem(title: L("通知"), action: nil, keyEquivalent: "")
-        item.image = AppDelegate.symbol("bell")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        sub.addItem(actionItem(L("实验结束"), #selector(toggleNotification(_:)),
-                               object: "实验结束", on: settings.notifyExperimentDone))
-        sub.addItem(actionItem(L("机器离线 / 恢复"), #selector(toggleNotification(_:)),
-                               object: "机器离线", on: settings.notifyHostOffline))
-        sub.addItem(actionItem(L("链路从直连掉到中转"), #selector(toggleNotification(_:)),
-                               object: "链路转为中转", on: settings.notifyRelay))
-        sub.addItem(.separator())
-        sub.addItem(actionItem(L("发送一条测试通知"), #selector(testNotification), symbol: "bell.badge"))
-        if !Notifier.available {
-            sub.addItem(AppDelegate.detailItem(L("需以 .app 方式运行才能发通知")))
-        }
-        item.submenu = sub
-        return item
-    }
-
-    private func settingsItem() -> NSMenuItem {
-        let item = NSMenuItem(title: L("设置"), action: nil, keyEquivalent: "")
-        item.image = AppDelegate.symbol("gearshape")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        sub.addItem(actionItem(L("偏好设置…"), #selector(openPreferences), symbol: "slider.horizontal.3", key: ","))
-        sub.addItem(actionItem(L("上手指南…"), #selector(openGuide), symbol: "book"))
-        sub.addItem(.separator())
-        sub.addItem(actionItem(L("用文本编辑打开设置文件"), #selector(openSettingsFile), symbol: "square.and.pencil"))
-        sub.addItem(actionItem(L("在 Finder 中显示"), #selector(revealSettingsFile), symbol: "folder"))
-        sub.addItem(actionItem(L("重新载入设置"), #selector(reloadSettings), symbol: "arrow.triangle.2.circlepath"))
-        sub.addItem(.separator())
-        sub.addItem(actionItem(L("自动探测链路"), #selector(toggleAutoProbe), on: autoProbeEnabled))
-        sub.addItem(actionItem(L("开机自动启动"), #selector(toggleLaunchAtLogin), on: launchAtLoginEnabled))
-        sub.addItem(.separator())
-        sub.addItem(actionItem(L("复制诊断信息（已脱敏）"), #selector(copyDiagnostics), symbol: "stethoscope"))
-        item.submenu = sub
-        return item
-    }
-
     // MARK: - 动作
 
     @objc private func refreshNow() {
@@ -364,41 +291,11 @@ extension AppDelegate {
         gpuWatcher.probeNow()
     }
     @objc private func refreshGPU() { gpuWatcher.probeNow() }
-    @objc private func toggleAutoProbe() { autoProbeEnabled.toggle() }
-    @objc private func toggleLatency() { showLatency.toggle() }
-    @objc private func toggleIconOnly() { iconOnly.toggle() }
-    @objc private func toggleMonitoring() {
-        Settings.setValue(Settings.current.gpuMonitoring ? "关" : "开", forKey: "启用监控", inSection: "GPU 监控")
-    }
-    @objc private func toggleShowGPU() { showGPU.toggle() }
-    @objc private func toggleCompact() { compact.toggle() }
-    @objc private func setRingMetric(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let metric = RingMetric(rawValue: raw) else { return }
-        ringMetric = metric
-    }
 
-    /// 通知开关写回设置文件（而不是偏好），保证「设置文件 = 唯一真相」。
-    @objc private func toggleNotification(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        let settings = Settings.current
-        let current: Bool
-        switch key {
-        case "实验结束": current = settings.notifyExperimentDone
-        case "机器离线": current = settings.notifyHostOffline
-        default: current = settings.notifyRelay
-        }
-        Settings.setValue(current ? "关" : "开", forKey: key, inSection: "通知")
-    }
-
-    @objc private func testNotification() {
-        Notifier.post(title: L("NodeBar 测试通知"), body: L("能看到这条，说明实验结束等提醒可以正常送达。"))
-    }
-
+    @objc private func openMonitoring() { PreferencesWindowController.shared.show(tab: .link) }
     @objc private func openPreferences() { PreferencesWindowController.shared.show() }
     @objc private func openGuide() { PreferencesWindowController.shared.show(tab: .guide) }
     @objc private func openMachines() { PreferencesWindowController.shared.show(tab: .machines) }
-    @objc private func openSettingsFile() { Settings.openInTextEditor() }
-    @objc private func revealSettingsFile() { Settings.revealInFinder() }
     @objc private func reloadSettings() { Settings.forceReload() }
 
     @objc private func copyText(_ sender: NSMenuItem) {
@@ -478,12 +375,6 @@ extension AppDelegate {
         } catch {
             presentAlert(title: L("无法打开终端"), message: "\(error.localizedDescription)")
         }
-    }
-
-    @objc private func pinAuto() { pinnedPeerIP = "" }
-    @objc private func pinPeer(_ sender: NSMenuItem) {
-        guard let ip = sender.representedObject as? String else { return }
-        pinnedPeerIP = (pinnedPeerIP == ip) ? "" : ip
     }
 
     @objc private func openRustDesk() {

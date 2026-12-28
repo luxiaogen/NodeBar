@@ -30,15 +30,15 @@ struct GuidePane: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     DisclosureGroup(L("为什么看不到链路延迟？")) {
-                        Text(L("延迟默认只在下拉菜单的「远程链路」中显示。要常驻菜单栏，请在「链路与采样」中打开「在菜单栏显示链路延迟」。待机时，访问在线设备后点「立即检测」。"))
+                        Text(L("点开菜单查看延迟。要常驻显示，请在「常规」中打开「在菜单栏显示链路延迟」。待机时，访问在线设备后点「立即刷新」。"))
                             .guideAnswer()
                     }
-                    DisclosureGroup(L("GPU 为什么一直显示「待定」？")) {
-                        Text(L("利用率很低时，桌面程序也可能占用显存。先在没有训练时观察几轮，再把空闲显存上限调到略高于日常占用，运行阈值设得更高。实验运行后，所有卡连续 3 次满足空闲条件才确认结束。"))
+                    DisclosureGroup(L("如何读懂 GPU 状态？")) {
+                        Text(L("「检测中」表示正在获取或重新核对读数。「低负载」表示利用率或显存超过空闲上限，但还没达到运行阈值。「确认中」表示负载已下降，所有卡连续 3 次空闲才确认实验结束。展开机器可查看每张卡的读数和阈值。"))
                             .guideAnswer()
                     }
                     DisclosureGroup(L("看不到 GPU 读数，或想停止采样？")) {
-                        Text(L("在菜单栏的「菜单栏显示」里打开「显示 GPU」，并关闭「仅显示链路图标」。隐藏 GPU 读数仍会采样。要停止 SSH 采样，请关闭「启用 GPU 后台监控」。"))
+                        Text(L("在「常规」打开「显示 GPU」，并关闭「仅显示链路图标」。要停止 SSH 采样，请在「链路与采样」关闭「启用 GPU 后台监控」并保存。"))
                             .guideAnswer()
                     }
                 }
@@ -56,7 +56,7 @@ struct GuidePane: View {
             }
             .monospacedDigit()
             Text(L("在 Mac 和另一台设备上登录同一个 Tailscale 网络，再访问那台设备。"))
-            Text(L("在「监控节点」里选择自动跟随或指定设备。点开菜单查看延迟。分支箭头表示中转，红色警示表示链路异常。"))
+            Text(L("在「链路与采样」选择自动跟随或指定节点。点开菜单查看延迟。分支箭头表示中转，红色警示表示链路异常。"))
             Spacer(minLength: 0)
             HStack {
                 let path = model.saved.resolvedTailscaleApp

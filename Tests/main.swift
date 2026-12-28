@@ -200,6 +200,95 @@ check(pendingIssue.text.contains("第 2 行") && pendingIssue.text.contains("数
 check(Format.duration(60) == "1 分钟" && Format.ago(now, now: now) == "刚刚", "Chinese time formats")
 check(SSHTerminal.terminal.displayName == "终端" && prefs.validationErrors.first == "请选择实验归档目录",
       "Chinese preferences and terminal")
+func dropdownHosts(_ count: Int) -> [GPUHostStatus] {
+    (1...count).map { i in
+        var status = localizedStatus
+        status.host = GPUHost(label: "Lab \(i)", ssh: "demo-\(i)")
+        return status
+    }
+}
+func dropdown(_ count: Int, monitoring: Bool = true, issues: [SettingsIssue] = []) -> NSMenu {
+    let rows = count > 0 ? dropdownHosts(count) : []
+    var settings = AppSettings()
+    settings.gpuMonitoring = monitoring
+    settings.configuredHosts = rows.map(\.host)
+    display.building = NSMenu()
+    display.populateMenu(snapshot: sampleLink, gpu: rows, settings: settings, issues: issues)
+    return display.building
+}
+var sampleLink = Snapshot()
+sampleLink.peerIP = "192.0.2.1"
+sampleLink.peerLabel = "Lab"
+sampleLink.state = .direct(endpoint: "192.0.2.2:41641", ms: 12)
+sampleLink.relayServer = "192.0.2.3"
+check(prefs.tab == .general, "preferences open on General")
+let twoHosts = dropdown(2)
+let rows = twoHosts.items.filter { !$0.isSeparatorItem }
+check(rows.count == 9 && twoHosts.items.count == 12 && rows.map(\.keyEquivalent).filter { !$0.isEmpty } == ["r", ",", "q"],
+      "two hosts, nine rows, three separators and standard shortcuts")
+check(rows[0].title == "Lab · 直连 · 12 ms" && !rows.contains { $0.title.contains("192.0.2.") } &&
+      rows[0].submenu!.items.contains { $0.title.contains("192.0.2.1") }, "link addresses stay in details")
+check(rows[6].title == "偏好设置…" && rows[7].submenu?.items.filter { !$0.isSeparatorItem }.count == 3,
+      "preferences are one click away and help has three actions")
+for count in [1, 3, 5, 6, 8, 12] {
+    let menu = dropdown(count)
+    let visible = menu.items.filter { $0.identifier?.rawValue.hasPrefix("gpu|") == true }
+    let more = menu.items.first { $0.identifier?.rawValue == "moreHosts" }
+    check(visible.count == min(count, 5) && (more?.submenu?.items.count ?? 0) == max(0, count-5) &&
+          (visible + (more?.submenu?.items ?? [])).allSatisfy { $0.submenu?.items.contains { $0.title.contains("SSH") } == true },
+          "dropdown keeps all \(count) hosts and their actions, first five inline")
+}
+check(dropdown(0).items[1].title == "添加 GPU 机器…" && dropdown(2, monitoring: false).items[1].title == "GPU 监控已暂停…",
+      "empty and paused states link to setup")
+let warningMenu = dropdown(2, issues: [pendingIssue])
+check(warningMenu.items.count == 12 && warningMenu.items.contains { $0.submenu?.items.contains { $0.title == pendingIssue.text } == true },
+      "configuration warnings stay under help")
+var ordered = AppSettings()
+let sampleHosts = dropdownHosts(3)
+ordered.configuredHosts = sampleHosts.map(\.host)
+display.building = NSMenu()
+display.populateMenu(snapshot: sampleLink, gpu: [sampleHosts[2], sampleHosts[0]], settings: ordered, issues: [])
+let partial = display.building.items
+check(partial[1].title.hasPrefix("Lab 1") && partial[2].title.hasPrefix("Lab 2") &&
+      partial[2].title.contains("检测中") && partial[3].title.hasPrefix("Lab 3"),
+      "late and out-of-order samples keep the configured host order")
+check(partial[3].submenu?.items.contains { $0.representedObject as? String == "ssh demo-3" } == true,
+      "each row copies its own SSH target")
+let reused = dropdown(7)
+let nested = reused.items[6].submenu?.items.first
+AppDelegate.syncMenu(reused, from: dropdown(8))
+check(nested != nil && reused.items[6].submenu?.items.first === nested, "refresh keeps the nested host item")
+sampleLink.rdSession = RDSession(remoteHost: sampleLink.peerIP, remotePort: 21118, kind: .direct)
+check(dropdown(2).items[0].title == "RustDesk · 直连 · 12 ms", "RustDesk session appears in summary")
+sampleLink = Snapshot()
+sampleLink.state = .unavailable("demo")
+sampleLink.history = (2, Date())
+check(dropdown(1).items[0].submenu!.items.contains { $0.title.contains("上次") }, "previous peers are labeled as historical")
+var sampleLoad = GPUHostStatus(host: GPUHost(label: "Lab", ssh: "demo"))
+check(sampleLoad.displayLabel == "检测中…", "no reading yet")
+sampleLoad.cards = [GPUCard(index: 0, name: "GPU", util: 0, memUsed: 2765, memTotal: 32768)]
+check(sampleLoad.displayLabel == "低负载" && sampleLoad.load == .unknown, "in-between memory changes wording only")
+check(sampleLoad.loadHint?.contains("2.7 GB") == true, "memory above the idle limit is explained")
+sampleLoad.load = .idle
+check(sampleLoad.displayLabel == "低负载" && sampleLoad.load == .idle, "idle hysteresis keeps its underlying state")
+sampleLoad.load = .unknown
+sampleLoad.cards[0].memUsed = 512
+check(sampleLoad.displayLabel == "检测中…", "recovery waits for verified readings")
+sampleLoad.cards.append(GPUCard(index: 1, name: "GPU", util: 22, memUsed: 512, memTotal: 32768))
+check(sampleLoad.displayLabel == "低负载" && sampleLoad.loadHint?.contains("22%") == true,
+      "a second card above idle utilization explains low load")
+sampleLoad.cards[0].memUsed = 2765
+sampleLoad.experiment = GPUExperiment(startedAt: Date())
+check(sampleLoad.displayLabel == "确认中…", "pending experiment completion")
+sampleLoad.load = .offline
+check(!AppDelegate.gpuMenuLine(sampleLoad).contains("2.7") && sampleLoad.displayLabel == "离线", "no stale offline reading")
+sampleLoad.load = .failed
+check(sampleLoad.displayLabel == "读取失败", "sampling error has a clear label")
+prefs.language = .english
+check(sampleLoad.displayLabel == "Read failed" && dropdown(7).items[6].title == "2 More Hosts" &&
+      dropdown(6).items[6].title == "1 More Host", "English host statuses and plural counts")
+prefs.language = .chinese
+
 prefs.revert()
 prefs.addHost()
 check(prefs.selectedHost == prefs.draft.configuredHosts[0].id && !prefs.validationErrors.isEmpty,
@@ -295,14 +384,24 @@ Settings.load()
 check(Settings.current.hosts.first?.ssh == "sample" && Settings.current.gpuInterval == 40 &&
       fm.fileExists(atPath: legacy + "/gpu-hosts.json"), "legacy JSON without rewriting original")
 
-let old = UserDefaults(suiteName: "test.old")!
-let new = UserDefaults(suiteName: "test.new")!
+// macOS 的偏好服务可能跨临时 HOME 缓存同名域，每轮迁移使用独立域。
+let oldDomain = "nodebar.tests.old.\(UUID())"
+let newDomain = "nodebar.tests.new.\(UUID())"
+let old = UserDefaults(suiteName: oldDomain)!
+let new = UserDefaults(suiteName: newDomain)!
 new.set("memory", forKey: "ringMetric")
 old.set("utilization", forKey: "ringMetric")
+old.set(true, forKey: "compact")
+old.set(true, forKey: "showLatency")
+old.set(false, forKey: "autoProbe")
+old.set("demo", forKey: "pinnedPeer")
 old.set(false, forKey: "showGPU")
 old.set("private", forKey: "gpuDiagnostics")
 old.set("private", forKey: "menuTrace")
 Settings.migratePreferences(from: old, to: new)
+check(new.bool(forKey: "compact") && new.bool(forKey: "showLatency") &&
+      new.object(forKey: "autoProbe") as? Bool == false && new.string(forKey: "pinnedPeer") == "demo" &&
+      new.string(forKey: "ringMetric") == "memory", "General and Monitoring keep legacy preferences")
 check(new.object(forKey: "showGPU") as? Bool == false && new.string(forKey: "gpuDiagnostics") == nil &&
       new.string(forKey: "menuTrace") == nil, "only migrate display and monitoring preferences")
 
@@ -310,6 +409,8 @@ check(new.string(forKey: "ringMetric") == "memory", "existing NodeBar display se
 old.set(true, forKey: "showGPU")
 Settings.migratePreferences(from: old, to: new)
 check(!new.bool(forKey: "showGPU"), "preference migration runs once")
+old.removePersistentDomain(forName: oldDomain)
+new.removePersistentDomain(forName: newDomain)
 let host = GPUHost(label: "private-label", ssh: "private-target")
 func cards(_ count: Int, _ memory: Double, lastUtil: Double = 0) -> [GPUCard] {
     (0..<count).map { GPUCard(index: $0, name: "demo", util: $0 == count - 1 ? lastUtil : 0,
