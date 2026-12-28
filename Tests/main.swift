@@ -84,6 +84,30 @@ check(pendingIssue.text.contains("第 2 行") && pendingIssue.text.contains("数
 check(Format.duration(60) == "1 分钟" && Format.ago(now, now: now) == "刚刚", "Chinese time formats")
 check(SSHTerminal.terminal.displayName == "终端" && prefs.validationErrors.first == "请选择实验归档目录",
       "Chinese preferences and terminal")
+prefs.revert()
+prefs.addHost()
+check(prefs.selectedHost == prefs.draft.configuredHosts[0].id && !prefs.validationErrors.isEmpty,
+      "adding a host selects it and requires an SSH target")
+prefs.draft.configuredHosts[0].ssh = "demo-a"
+prefs.draft.configuredHosts[0].idle = 35
+prefs.draft.configuredHosts[0].vramIdleGb = 3.5
+check(prefs.validationErrors.count == 2, "idle thresholds are checked against both busy defaults")
+prefs.language = .english
+check(prefs.validationErrors.first?.contains("idle utilization") == true &&
+      prefs.validationErrors.last?.contains("idle memory") == true, "threshold feedback follows the interface language")
+prefs.draft.configuredHosts[0].busy = 40
+prefs.draft.configuredHosts[0].vramBusyGb = 4
+prefs.addHost()
+prefs.draft.configuredHosts[1].ssh = "demo-b"
+prefs.moveSelectedHost(by: -1)
+check(prefs.selectedHost == prefs.draft.configuredHosts[0].id && prefs.draft.configuredHosts[0].ssh == "demo-b",
+      "reordering keeps the selected host")
+prefs.removeSelectedHost()
+check(prefs.validationErrors.isEmpty && prefs.selectedHost == prefs.draft.configuredHosts[0].id &&
+      prefs.draft.configuredHosts[0].vramIdleGb == 3.5, "removal selects the remaining host with its edits intact")
+prefs.revert()
+check(!prefs.isDirty && prefs.selectedHost == nil && AppLanguage.selection == .english,
+      "reverting a host draft preserves the immediate language choice")
 prefs.language = .system
 check(AppLanguage.selection == .system, "switch back to follow system")
 

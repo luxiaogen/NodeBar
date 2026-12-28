@@ -7,6 +7,11 @@ import SwiftUI
 // 点「保存」后用 `Settings.save` 整体重写文件，热重载链路与手改文件完全相同。
 // 文件被外部修改时，窗口里若没有未保存的改动会自动跟上。
 
+private extension GPUHost {
+    var invalidUtilizationRange: Bool { idleThreshold > busyThreshold }
+    var invalidMemoryRange: Bool { vramIdleThreshold > vramBusyThreshold }
+}
+
 final class PreferencesModel: ObservableObject {
     @Published var language = AppLanguage.selection {
         didSet { AppLanguage.selection = language }
@@ -49,8 +54,8 @@ final class PreferencesModel: ObservableObject {
             let displayName = name.isEmpty ? L("未命名") : name
             if ssh.isEmpty { errors.append(L("机器「%@」没有填写 SSH 目标", displayName)) }
             if !ssh.isEmpty, !seen.insert(ssh).inserted { errors.append(L("SSH 目标「%@」重复", ssh)) }
-            if host.idleThreshold > host.busyThreshold { errors.append(L("「%@」的空闲利用率大于忙碌利用率", name)) }
-            if host.vramIdleThreshold > host.vramBusyThreshold { errors.append(L("「%@」的空闲显存大于忙碌显存", name)) }
+            if host.invalidUtilizationRange { errors.append(L("「%@」的空闲利用率大于忙碌利用率", name)) }
+            if host.invalidMemoryRange { errors.append(L("「%@」的空闲显存大于忙碌显存", name)) }
         }
         return errors
     }
@@ -124,7 +129,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 660, height: 574),
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 570),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
@@ -133,7 +138,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.contentViewController = NSHostingController(rootView: PreferencesView(model: model))
-        window.setContentSize(NSSize(width: 660, height: 574))
+        window.setContentSize(NSSize(width: 760, height: 570))
         window.center()
         window.delegate = self
         NotificationCenter.default.addObserver(self, selector: #selector(refreshLanguage),
@@ -195,15 +200,6 @@ struct PreferencesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Picker(L("语言"), selection: $model.language) {
-                    ForEach(AppLanguage.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
-                .fixedSize()
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
             if !model.issues.isEmpty { issuesBanner }
             TabView(selection: $tab) {
                 MachinesPane(model: model)
@@ -220,8 +216,7 @@ struct PreferencesView: View {
                     .tag(PreferencesTab.paths)
             }
             .id(AppLanguage.current)
-            .padding([.horizontal, .top], 12)
-            Divider().padding(.top, 8)
+            Divider()
             footer
         }
         .environment(\.locale, Locale(identifier: AppLanguage.current.rawValue))
@@ -231,14 +226,14 @@ struct PreferencesView: View {
     }
 
     private var issuesBanner: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             Label(L("设置文件里有 %@ 处问题，相关项已按默认值处理", model.issues.count), systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(.primary, .orange)
                 .font(.callout.weight(.semibold))
             ForEach(Array(model.issues.prefix(3).enumerated()), id: \.offset) { _, issue in
-                Text(issue.text).font(.caption).foregroundStyle(.secondary)
+                Text(issue.text).preferenceNote()
             }
-            Text(L("在这里保存一次，会写出一份干净的设置文件。")).font(.caption).foregroundStyle(.secondary)
+            Text(L("在这里保存一次，会写出一份干净的设置文件。")).preferenceNote()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
@@ -246,35 +241,73 @@ struct PreferencesView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
-            Menu {
-                Button(L("用文本编辑打开设置文件")) { Settings.openInTextEditor() }
-                Button(L("在 Finder 中显示")) { Settings.revealInFinder() }
-                Divider()
-                Button(L("恢复本页以外的全部默认值（保留机器）")) { model.restoreDefaults() }
-            } label: {
-                Label(L("更多"), systemImage: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-
-            if let error = model.validationErrors.first {
-                Label(error, systemImage: "xmark.octagon.fill")
-                    .foregroundStyle(.red)
-                    .font(.caption)
+        let error = model.validationErrors.first
+        let dirty = model.isDirty
+        return VStack(alignment: .leading, spacing: 8) {
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .foregroundStyle(.primary, .red)
+                    .font(.callout.weight(.medium))
                     .lineLimit(2)
-            } else if model.isDirty {
-                Text(L("有未保存的修改")).font(.caption).foregroundStyle(.secondary)
+                    .help(error)
             }
-            Spacer()
-            Button(L("还原")) { model.revert() }
-                .disabled(!model.isDirty)
-            Button(L("保存")) { model.save() }
-                .keyboardShortcut("s", modifiers: .command)
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.isDirty || !model.validationErrors.isEmpty)
+            HStack(spacing: 12) {
+                HStack(spacing: 4) {
+                    Image(systemName: "globe").accessibilityHidden(true)
+                    Picker(L("语言"), selection: $model.language) {
+                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 142)
+                }
+                .help(L("界面语言立即生效"))
+                Menu {
+                    Button(L("用文本编辑打开设置文件")) { Settings.openInTextEditor() }
+                    Button(L("在 Finder 中显示")) { Settings.revealInFinder() }
+                    Divider()
+                    Button(L("恢复默认设置（保留机器）")) { model.restoreDefaults() }
+                } label: {
+                    Label(L("更多"), systemImage: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Spacer()
+                if dirty && error == nil {
+                    Text(L("有未保存的修改")).preferenceNote()
+                }
+                Button(L("还原")) { model.revert() }
+                    .disabled(!dirty)
+                Button(L("保存")) { model.save() }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!dirty || error != nil)
+            }
         }
-        .padding(12)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+}
+
+private extension Text {
+    func preferenceNote() -> some View {
+        font(.callout).foregroundStyle(.primary.opacity(0.72)).lineSpacing(2)
+    }
+}
+
+private struct PaneHeading: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            Text(title)
+        }
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(.primary)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -284,96 +317,192 @@ private struct MachinesPane: View {
     @ObservedObject var model: PreferencesModel
 
     var body: some View {
+        let hosts = model.draft.configuredHosts
+        let index = hosts.firstIndex { $0.id == model.selectedHost }
         HStack(spacing: 0) {
             VStack(spacing: 0) {
+                HStack {
+                    Text(L("主机")).font(.headline)
+                    Spacer()
+                    Text(String(hosts.count)).monospacedDigit().foregroundStyle(.primary.opacity(0.72))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
                 List(selection: $model.selectedHost) {
-                    ForEach(model.draft.configuredHosts) { host in
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(host.enabled ? Color.green : Color.secondary.opacity(0.4))
-                                .frame(width: 7, height: 7)
-                            VStack(alignment: .leading, spacing: 1) {
+                    ForEach(hosts) { host in
+                        let status = host.enabled ? L("已启用监控") : L("已停用监控")
+                        HStack(spacing: 10) {
+                            Image(systemName: host.enabled ? "desktopcomputer" : "pause.circle")
+                                .font(.title3)
+                                .frame(width: 22)
+                                .accessibilityLabel(status)
+                                .help(status)
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text(host.label.isEmpty ? L("未命名") : host.label)
+                                    .fontWeight(.medium)
                                 Text(host.ssh.isEmpty ? L("未填写 SSH 目标") : host.ssh)
-                                    .font(.caption)
-                                    .foregroundStyle(host.ssh.isEmpty ? Color.red : Color.secondary)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .foregroundStyle(.primary.opacity(0.72))
                             }
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                         }
+                        .padding(.vertical, 6)
+                        .listRowSeparator(.hidden)
                         .tag(host.id)
                     }
                 }
-                .listStyle(.bordered(alternatesRowBackgrounds: false))
-                HStack(spacing: 0) {
-                    Button { model.addHost() } label: { Image(systemName: "plus").frame(width: 24, height: 20) }
-                        .help(L("添加机器"))
-                    Button { model.removeSelectedHost() } label: { Image(systemName: "minus").frame(width: 24, height: 20) }
-                        .disabled(model.selectedHost == nil)
-                        .help(L("删除选中的机器"))
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+                Divider()
+                HStack(spacing: 4) {
+                    hostButton("plus", L("添加机器")) { model.addHost() }
+                    hostButton("minus", L("删除选中的机器")) { model.removeSelectedHost() }
+                        .disabled(index == nil)
                     Spacer()
-                    Button { model.moveSelectedHost(by: -1) } label: { Image(systemName: "chevron.up").frame(width: 22, height: 20) }
-                        .help(L("上移（菜单栏里的顺序）"))
-                    Button { model.moveSelectedHost(by: 1) } label: { Image(systemName: "chevron.down").frame(width: 22, height: 20) }
-                        .help(L("下移"))
+                    hostButton("chevron.up", L("上移（菜单栏里的顺序）")) { model.moveSelectedHost(by: -1) }
+                        .disabled(index == nil || index == hosts.indices.first)
+                    hostButton("chevron.down", L("下移")) { model.moveSelectedHost(by: 1) }
+                        .disabled(index == nil || index == hosts.indices.last)
                 }
                 .buttonStyle(.borderless)
-                .padding(.vertical, 4)
+                .padding(8)
             }
-            .frame(width: 180)
+            .frame(width: 184)
+            .background(.quaternary.opacity(0.45))
+            Divider()
 
-            Divider().padding(.horizontal, 12)
-
-            if let index = model.draft.configuredHosts.firstIndex(where: { $0.id == model.selectedHost }) {
+            if let index {
                 HostEditor(host: $model.draft.configuredHosts[index])
+                    .id(hosts[index].id)
             } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "cpu").font(.largeTitle).foregroundStyle(.secondary)
-                    Text(model.draft.configuredHosts.isEmpty ? L("还没有要监控的机器") : L("在左侧选择一台机器"))
-                        .foregroundStyle(.secondary)
-                    if model.draft.configuredHosts.isEmpty {
-                        Button(L("添加机器")) { model.addHost() }
+                VStack(spacing: 12) {
+                    Image(systemName: "desktopcomputer").font(.largeTitle).foregroundStyle(.primary.opacity(0.72))
+                    Text(hosts.isEmpty ? L("还没有要监控的机器") : L("在左侧选择一台机器"))
+                        .font(.headline)
+                    if hosts.isEmpty {
+                        Button(L("添加机器")) { model.addHost() }.buttonStyle(.borderedProminent)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(12)
+    }
+
+    private func hostButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).frame(width: 28, height: 24) }
+            .accessibilityLabel(title)
+            .help(title)
     }
 }
 
 private struct HostEditor: View {
     @Binding var host: GPUHost
+    @State private var advanced = false
 
     var body: some View {
-        Form {
-            Section {
-                TextField(L("显示名"), text: $host.label, prompt: Text(L("例如 A")))
-                TextField(L("SSH 目标"), text: $host.ssh, prompt: Text(L("~/.ssh/config 里的别名，或 用户@地址")))
-                Toggle(L("启用监控"), isOn: $host.enabled)
-            } footer: {
-                Text(L("显示名会出现在菜单栏上，越短越好。SSH 目标需要能免密登录。"))
-                    .font(.caption).foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    PaneHeading(title: L("主机连接"), icon: "desktopcomputer")
+                    Spacer()
+                    Toggle(L("启用监控"), isOn: $host.enabled).toggleStyle(.switch)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 14) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("显示名"))
+                            TextField(L("显示名"), text: $host.label, prompt: Text(L("例如 A")))
+                                .help(host.label)
+                        }
+                        .frame(width: 118)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("SSH 目标"))
+                            TextField(L("SSH 目标"), text: $host.ssh, prompt: Text(L("SSH 别名或 user@host")))
+                                .font(.system(.body, design: .monospaced))
+                                .help(host.ssh)
+                        }
+                    }
+                    .labelsHidden()
+                    Text(L("显示名用于菜单栏，SSH 目标需支持免密登录。"))
+                        .preferenceNote()
+                }
+                Divider()
+                PaneHeading(title: L("单卡判定阈值"), icon: "slider.horizontal.3")
+                thresholds
+                DisclosureGroup(L("高级设置"), isExpanded: $advanced) {
+                    HStack {
+                        Text(L("远程命令"))
+                        TextField("nvidia-smi", text: Binding(
+                            get: { host.nvidiaSmi ?? "nvidia-smi" },
+                            set: { host.nvidiaSmi = $0.trimmingCharacters(in: .whitespaces).isEmpty || $0 == "nvidia-smi" ? nil : $0 }
+                        ))
+                        .font(.system(.body, design: .monospaced))
+                    }
+                    .padding(.top, 6)
+                }
             }
-
-            Section(L("单卡判定阈值")) {
-                NumberRow(title: L("忙碌利用率"), unit: "%", range: 0...100, step: 5, value: optional($host.busy, 30),
-                          hint: L("利用率 ≥ 这个值 → 运行中"))
-                NumberRow(title: L("空闲利用率"), unit: "%", range: 0...100, step: 5, value: optional($host.idle, 10),
-                          hint: L("利用率 ≤ 这个值 → 才可能判为空闲"))
-                NumberRow(title: L("忙碌显存"), unit: "GB", range: 0...200, step: 0.5, value: optional($host.vramBusyGb, 3),
-                          hint: L("显存 ≥ 这个值 → 运行中（比利用率更可靠）"))
-                NumberRow(title: L("空闲显存"), unit: "GB", range: 0...200, step: 0.5, value: optional($host.vramIdleGb, 2),
-                          hint: L("填比机器平时的基础占用略高一点"))
-            }
-
-            Section(L("高级")) {
-                TextField("nvidia-smi", text: Binding(
-                    get: { host.nvidiaSmi ?? "nvidia-smi" },
-                    set: { host.nvidiaSmi = $0.trimmingCharacters(in: .whitespaces).isEmpty || $0 == "nvidia-smi" ? nil : $0 }
-                ))
-            }
+            .textFieldStyle(.roundedBorder)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 18)
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
+        .onAppear { advanced = host.nvidiaSmiCommand != "nvidia-smi" }
+    }
+
+    private var thresholds: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Grid(horizontalSpacing: 10, verticalSpacing: 12) {
+                GridRow {
+                    Text(L("状态")).gridColumnAlignment(.leading)
+                    metric(L("利用率"), invalid: host.invalidUtilizationRange)
+                    metric(L("显存"), invalid: host.invalidMemoryRange)
+                }
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.primary.opacity(0.72))
+                Divider()
+                GridRow {
+                    state(L("运行中"), "bolt.fill", .orange, "≥")
+                    NumberField(title: L("忙碌利用率"), unit: "%", range: 0...100, step: 5,
+                                value: optional($host.busy, host.busyThreshold))
+                    NumberField(title: L("忙碌显存"), unit: "GB", range: 0...200, step: 0.5,
+                                value: optional($host.vramBusyGb, host.vramBusyThreshold / 1024))
+                }
+                GridRow {
+                    state(L("空闲"), "moon.fill", .teal, "≤")
+                    NumberField(title: L("空闲利用率"), unit: "%", range: 0...100, step: 5,
+                                value: optional($host.idle, host.idleThreshold))
+                    NumberField(title: L("空闲显存"), unit: "GB", range: 0...200, step: 0.5,
+                                value: optional($host.vramIdleGb, host.vramIdleThreshold / 1024))
+                }
+            }
+            .padding(16)
+            .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L("任一张卡的利用率或显存达到运行阈值，即判为运行中。")).preferenceNote()
+                Text(L("所有卡的两项指标连续 3 次满足空闲条件，才确认实验结束。")).preferenceNote()
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func metric(_ title: String, invalid: Bool) -> some View {
+        HStack(spacing: 4) {
+            if invalid {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                    .accessibilityLabel(L("空闲阈值过高"))
+            }
+            Text(title)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func state(_ title: String, _ icon: String, _ color: Color, _ sign: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).foregroundStyle(color).frame(width: 16).accessibilityHidden(true)
+            Text(title).fontWeight(.medium).frame(width: 58, alignment: .leading)
+            Text(sign).fontWeight(.semibold)
+        }
     }
 
     private func optional(_ binding: Binding<Double?>, _ fallback: Double) -> Binding<Double> {
@@ -381,7 +510,32 @@ private struct HostEditor: View {
     }
 }
 
-/// 数字输入 + 步进器 + 单位 + 一行说明。
+private struct NumberField: View {
+    let title: String
+    let unit: String
+    let range: ClosedRange<Double>
+    let step: Double
+    @Binding var value: Double
+    var width: CGFloat = 54
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField(title, value: Binding(
+                get: { value },
+                set: { value = min(range.upperBound, max(range.lowerBound, $0)) }
+            ), format: .number.grouping(.never).precision(.fractionLength(0...1)))
+                .labelsHidden()
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
+                .frame(width: width)
+                .textFieldStyle(.roundedBorder)
+            Text(unit).foregroundStyle(.primary.opacity(0.72)).frame(width: 24, alignment: .leading)
+            Stepper(title, value: $value, in: range, step: step).labelsHidden()
+        }
+        .fixedSize()
+    }
+}
+
 private struct NumberRow: View {
     let title: String
     let unit: String
@@ -391,21 +545,13 @@ private struct NumberRow: View {
     var hint: String? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                Spacer()
-                TextField("", value: Binding(
-                    get: { value },
-                    set: { value = min(range.upperBound, max(range.lowerBound, $0)) }
-                ), format: .number.precision(.fractionLength(0...1)))
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 64)
-                    .textFieldStyle(.roundedBorder)
-                Text(unit).foregroundStyle(.secondary).frame(width: 28, alignment: .leading)
-                Stepper("", value: $value, in: range, step: step).labelsHidden()
+                if let hint { Text(hint).preferenceNote() }
             }
-            if let hint { Text(hint).font(.caption).foregroundStyle(.secondary) }
+            Spacer()
+            NumberField(title: title, unit: unit, range: range, step: step, value: $value, width: 78)
         }
     }
 }
@@ -427,22 +573,15 @@ private struct LinkPane: View {
                     get: { settings.activityThreshold / 1024 },
                     set: { settings.activityThreshold = $0 * 1024 }
                 ), hint: L("一个检查间隔内流量超过它，才算正在使用这台机器"))
-            } header: { Text(L("链路检测")) }
-
-            Section {
-                IntRow(title: L("直连端口"), range: 1...65535, value: $settings.rustDeskDirectPort)
-                IntRow(title: L("中继端口（hbbr）"), range: 1...65535, value: $settings.rustDeskRelayPort)
-            } header: { Text("RustDesk") } footer: {
-                Text(L("改过 RustDesk 服务器端口才需要动。")).font(.caption).foregroundStyle(.secondary)
-            }
+            } header: { PaneHeading(title: L("链路检测"), icon: "network") }
 
             Section {
                 Toggle(L("启用 GPU 后台监控"), isOn: $settings.gpuMonitoring)
                 Toggle(isOn: $settings.gpuKeepAlive) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(L("保持连接（推荐）"))
                         Text(L("每台机器复用一条 SSH 连接采集 GPU 和进程信息。关闭后每次采样都要重新连接。"))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .preferenceNote()
                     }
                 }
                 NumberRow(title: L("采样间隔"), unit: L("秒"), range: 5...3600, step: 5, value: $settings.gpuInterval)
@@ -451,7 +590,14 @@ private struct LinkPane: View {
                 IntRow(title: L("降频前连续空闲次数"), range: 1...1000, value: $settings.idleStreakLimit)
                 NumberRow(title: L("SSH 超时"), unit: L("秒"), range: 2...120, step: 1, value: $settings.sshTimeout,
                           hint: L("连不上会自动重试一次，再不行才判为离线"))
-            } header: { Text(L("GPU 采样")) }
+            } header: { PaneHeading(title: L("GPU 采样"), icon: "cpu") }
+
+            Section {
+                IntRow(title: L("直连端口"), range: 1...65535, value: $settings.rustDeskDirectPort)
+                IntRow(title: L("中继端口（hbbr）"), range: 1...65535, value: $settings.rustDeskRelayPort)
+            } header: { PaneHeading(title: L("RustDesk 端口"), icon: "cable.connector") } footer: {
+                Text(L("改过 RustDesk 服务器端口才需要动。")).preferenceNote()
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -467,14 +613,16 @@ private struct IntRow: View {
         HStack {
             Text(title)
             Spacer()
-            TextField("", value: Binding(
+            TextField(title, value: Binding(
                 get: { value },
                 set: { value = min(range.upperBound, max(range.lowerBound, $0)) }
             ), format: .number.grouping(.never))
+                .labelsHidden()
+                .monospacedDigit()
                 .multilineTextAlignment(.trailing)
                 .frame(width: 80)
                 .textFieldStyle(.roundedBorder)
-            Stepper("", value: $value, in: range).labelsHidden()
+            Stepper(title, value: $value, in: range).labelsHidden()
         }
     }
 }
@@ -490,16 +638,16 @@ private struct NotifyPane: View {
                 toggle(L("实验结束"), L("机器从运行中变为空闲时提醒，附带本轮运行时长"), $settings.notifyExperimentDone)
                 toggle(L("机器离线 / 恢复"), L("连续两轮连不上才提醒，一次网络抖动不会打扰你"), $settings.notifyHostOffline)
                 toggle(L("链路从直连掉到中转"), L("正在使用的连接改走中转时提醒（中转通常更卡）"), $settings.notifyRelay)
-            }
+            } header: { PaneHeading(title: L("通知"), icon: "bell") }
 
             Section {
                 Toggle(L("实验结束自动归档"), isOn: $settings.archiveEnabled)
                 if settings.archiveEnabled {
                     PathRow(title: L("归档目录"), path: $settings.archiveDirectory, chooseDirectory: true)
                 }
-            } header: { Text(L("实验记录")) } footer: {
+            } header: { PaneHeading(title: L("实验记录"), icon: "doc.text") } footer: {
                 Text(L("连续三帧空闲后生成 Markdown 笔记，包含主机显示名和进程短名。可选择 Obsidian 文件夹，关闭通知仍会归档。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .preferenceNote()
             }
 
             Section {
@@ -514,10 +662,10 @@ private struct NotifyPane: View {
                     }
                 }
                 if !Notifier.available {
-                    Text(L("当前不是以 .app 方式运行，通知只会打印到终端。")).font(.caption).foregroundStyle(.secondary)
+                    Text(L("当前不是以 .app 方式运行，通知只会打印到终端。")).preferenceNote()
                 }
             } footer: {
-                Text(L("收不到的话，到「系统设置 → 通知」里允许 NodeBar。")).font(.caption).foregroundStyle(.secondary)
+                Text(L("收不到的话，到「系统设置 → 通知」里允许 NodeBar。")).preferenceNote()
             }
         }
         .formStyle(.grouped)
@@ -526,9 +674,9 @@ private struct NotifyPane: View {
 
     private func toggle(_ title: String, _ detail: String, _ value: Binding<Bool>) -> some View {
         Toggle(isOn: value) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(detail).preferenceNote()
             }
         }
     }
@@ -556,13 +704,13 @@ private struct PathsPane: View {
                     ), chooseDirectory: false, mustBeExecutable: true)
                 }
                 PathRow(title: L("Tailscale 应用"), path: $settings.tailscaleApp, chooseDirectory: false, allowsPackages: true)
-            } header: { Text("Tailscale") }
+            } header: { PaneHeading(title: "Tailscale", icon: "network") }
 
             Section {
                 PathRow(title: L("RustDesk 应用"), path: $settings.rustDeskApp, chooseDirectory: false, allowsPackages: true)
                 PathRow(title: L("RustDesk 配置目录"), path: $settings.rustDeskConfigDir, chooseDirectory: true)
-            } header: { Text("RustDesk") } footer: {
-                Text(L("应用位置也用来识别 RustDesk 进程，装在别处时必须改这里。")).font(.caption).foregroundStyle(.secondary)
+            } header: { PaneHeading(title: "RustDesk", icon: "display") } footer: {
+                Text(L("应用位置也用来识别 RustDesk 进程，装在别处时必须改这里。")).preferenceNote()
             }
 
             Section {
@@ -572,17 +720,24 @@ private struct PathsPane: View {
                 if settings.sshTerminal == .kitty {
                     PathRow(title: L("kitty 应用"), path: $settings.kittyApp, chooseDirectory: false, allowsPackages: true)
                 }
-            } header: { Text(L("SSH 登录")) } footer: {
+            } header: { PaneHeading(title: L("SSH 登录"), icon: "terminal") } footer: {
                 Text(L("菜单里「SSH 登录」打开的终端。kitty 的多个登录窗口会共用同一个 kitty 进程。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .preferenceNote()
             }
 
             Section {
                 PathRow(title: L("ssh 命令"), path: $settings.sshPath, chooseDirectory: false, mustBeExecutable: true)
-                TextField(L("命令搜索路径"), text: $settings.searchPath)
-            } header: { Text(L("其它")) } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("命令搜索路径"))
+                    TextField(L("命令搜索路径"), text: $settings.searchPath)
+                        .labelsHidden()
+                        .font(.system(.body, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .help(settings.searchPath)
+                }
+            } header: { PaneHeading(title: L("外部命令"), icon: "folder") } footer: {
                 Text(L("从菜单栏启动的程序拿不到终端里的 PATH，这里列出查找外部命令的目录，用英文冒号分隔。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .preferenceNote()
             }
         }
         .formStyle(.grouped)
@@ -610,14 +765,25 @@ private struct PathRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
             HStack {
                 TextField(title, text: $path)
+                    .labelsHidden()
+                    .font(.system(.body, design: .monospaced))
+                    .textFieldStyle(.roundedBorder)
+                    .truncationMode(.middle)
+                    .help(path)
                 Button(L("选择…")) { choose() }
+                    .accessibilityLabel(L("选择%@", title))
             }
             if let problem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange)
+                Label {
+                    Text(problem)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .font(.callout)
             }
         }
     }
