@@ -63,8 +63,8 @@ final class PreferencesModel: ObservableObject {
             let displayName = name.isEmpty ? L("未命名") : name
             if ssh.isEmpty { errors.append(L("机器「%@」没有填写 SSH 目标", displayName)) }
             if !ssh.isEmpty, !seen.insert(ssh).inserted { errors.append(L("SSH 目标「%@」重复", ssh)) }
-            if host.invalidUtilizationRange { errors.append(L("「%@」的空闲利用率大于忙碌利用率", name)) }
-            if host.invalidMemoryRange { errors.append(L("「%@」的空闲显存大于忙碌显存", name)) }
+            if host.invalidUtilizationRange { errors.append(L("请在「%@」的运行和空闲条件中调低空闲利用率，不能高于运行时的利用率。", name)) }
+            if host.invalidMemoryRange { errors.append(L("请在「%@」的运行和空闲条件中调低空闲显存，不能高于运行时的显存。", name)) }
         }
         return errors
     }
@@ -232,7 +232,7 @@ struct PreferencesView: View {
                     .tabItem { Label(L("GPU 机器"), systemImage: "cpu") }
                     .tag(PreferencesTab.machines)
                 LinkPane(settings: $model.draft, peers: model.peers)
-                    .tabItem { Label(L("链路与采样"), systemImage: "point.3.connected.trianglepath.dotted") }
+                    .tabItem { Label(L("监控设置"), systemImage: "point.3.connected.trianglepath.dotted") }
                     .tag(PreferencesTab.link)
                 NotifyPane(settings: $model.draft)
                     .tabItem { Label(L("通知与归档"), systemImage: "bell") }
@@ -314,26 +314,20 @@ struct PreferencesView: View {
     }
 }
 
-private extension Text {
+extension Text {
     func preferenceNote() -> some View {
-        font(.callout).foregroundStyle(.primary.opacity(0.72)).lineSpacing(2)
+        font(.callout).foregroundStyle(.primary.opacity(0.76)).lineSpacing(2)
     }
 }
 
-private struct PaneHeading: View {
+struct PaneHeading: View {
     let title: String
-    let icon: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
-            Text(title)
-        }
-        .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(.primary)
-        .accessibilityAddTraits(.isHeader)
+        Text(title)
+            .font(.headline)
+            .foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -427,18 +421,19 @@ private struct MachinesPane: View {
 private struct HostEditor: View {
     @Binding var host: GPUHost
     let taken: Set<String>
+    @State private var editingRules = false
     @State private var advanced = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    PaneHeading(title: L("主机连接"), icon: "desktopcomputer")
+                    PaneHeading(title: L("主机连接"))
                     Spacer()
                     Toggle(L("启用监控"), isOn: $host.enabled).toggleStyle(.switch)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 14) {
+                    HStack(spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(L("显示名"))
                             TextField(L("显示名"), text: $host.label, prompt: Text(L("例如 A")))
@@ -452,16 +447,31 @@ private struct HostEditor: View {
                     }
                     .labelsHidden()
                     .zIndex(1)
-                    Text(L("显示名用于菜单栏，SSH 目标需支持免密登录。"))
+                    Text(L("选择 SSH 别名或输入 user@host。请确保登录时无需输入密码。"))
                         .preferenceNote()
                 }
                 .zIndex(1)
                 Divider()
-                PaneHeading(title: L("单卡判定阈值"), icon: "slider.horizontal.3")
-                thresholds
+                PaneHeading(title: L("如何判断实验状态"))
+                Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 10) {
+                    GridRow {
+                        Text(L("运行中")).fontWeight(.medium)
+                        Text(L("任一张卡的利用率达到 %@%%，或显存占用达到 %@ GB。",
+                               host.busyThreshold.formatted(), (host.vramBusyThreshold / 1024).formatted()))
+                    }
+                    GridRow {
+                        Text(L("实验结束")).fontWeight(.medium)
+                        Text(L("连续 3 次检查，每张卡的利用率都不超过 %@%%，且显存占用都不超过 %@ GB。",
+                               host.idleThreshold.formatted(), (host.vramIdleThreshold / 1024).formatted()))
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup(L("调整运行和空闲条件"), isExpanded: $editingRules) {
+                    thresholds.padding(.top, 8)
+                }
                 DisclosureGroup(L("高级设置"), isExpanded: $advanced) {
                     HStack {
-                        Text(L("远程命令"))
+                        Text(L("读取 GPU 的命令"))
                         TextField("nvidia-smi", text: Binding(
                             get: { host.nvidiaSmi ?? "nvidia-smi" },
                             set: { host.nvidiaSmi = $0.trimmingCharacters(in: .whitespaces).isEmpty || $0 == "nvidia-smi" ? nil : $0 }
@@ -469,48 +479,43 @@ private struct HostEditor: View {
                         .font(.system(.body, design: .monospaced))
                     }
                     .padding(.top, 6)
+                    Text(L("只有远程机器找不到 nvidia-smi 时，才需要填写它的完整路径。")).preferenceNote()
                 }
             }
             .textFieldStyle(.roundedBorder)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 18)
+            .frame(maxWidth: 620)
+            .padding(20)
         }
-        .onAppear { advanced = host.nvidiaSmiCommand != "nvidia-smi" }
+        .onAppear {
+            editingRules = host.invalidUtilizationRange || host.invalidMemoryRange
+            advanced = host.nvidiaSmiCommand != "nvidia-smi"
+        }
     }
 
     private var thresholds: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Grid(horizontalSpacing: 10, verticalSpacing: 12) {
-                GridRow {
-                    Text(L("状态")).gridColumnAlignment(.leading)
-                    metric(L("利用率"), invalid: host.invalidUtilizationRange)
-                    metric(L("显存"), invalid: host.invalidMemoryRange)
-                }
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.primary.opacity(0.72))
-                Divider()
-                GridRow {
-                    state(L("运行中"), "bolt.fill", .orange, "≥")
-                    NumberField(title: L("忙碌利用率"), unit: "%", range: 0...100, step: 5,
-                                value: optional($host.busy, host.busyThreshold))
-                    NumberField(title: L("忙碌显存"), unit: "GB", range: 0...200, step: 0.5,
-                                value: optional($host.vramBusyGb, host.vramBusyThreshold / 1024))
-                }
-                GridRow {
-                    state(L("空闲"), "moon.fill", .teal, "≤")
-                    NumberField(title: L("空闲利用率"), unit: "%", range: 0...100, step: 5,
-                                value: optional($host.idle, host.idleThreshold))
-                    NumberField(title: L("空闲显存"), unit: "GB", range: 0...200, step: 0.5,
-                                value: optional($host.vramIdleGb, host.vramIdleThreshold / 1024))
-                }
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+            GridRow {
+                Text(L("状态")).frame(width: 118, alignment: .leading)
+                metric(L("利用率"), invalid: host.invalidUtilizationRange)
+                metric(L("显存"), invalid: host.invalidMemoryRange)
             }
-            .padding(16)
-            .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L("任一张卡的利用率或显存达到运行阈值，即判为运行中。")).preferenceNote()
-                Text(L("所有卡的两项指标连续 3 次满足空闲条件，才确认实验结束。")).preferenceNote()
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.primary.opacity(0.72))
+            Divider().gridCellUnsizedAxes(.horizontal)
+            GridRow {
+                Text(L("运行中"))
+                NumberField(title: L("忙碌利用率"), unit: "%", range: 0...100, step: 5,
+                            value: optional($host.busy, host.busyThreshold), relation: "≥")
+                NumberField(title: L("忙碌显存"), unit: "GB", range: 0...200, step: 0.5,
+                            value: optional($host.vramBusyGb, host.vramBusyThreshold / 1024), relation: "≥")
             }
-            .fixedSize(horizontal: false, vertical: true)
+            GridRow {
+                Text(L("空闲"))
+                NumberField(title: L("空闲利用率"), unit: "%", range: 0...100, step: 5,
+                            value: optional($host.idle, host.idleThreshold), relation: "≤")
+                NumberField(title: L("空闲显存"), unit: "GB", range: 0...200, step: 0.5,
+                            value: optional($host.vramIdleGb, host.vramIdleThreshold / 1024), relation: "≤")
+            }
         }
     }
 
@@ -523,15 +528,8 @@ private struct HostEditor: View {
             }
             Text(title)
         }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func state(_ title: String, _ icon: String, _ color: Color, _ sign: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).foregroundStyle(color).frame(width: 16).accessibilityHidden(true)
-            Text(title).fontWeight(.medium).frame(width: 58, alignment: .leading)
-            Text(sign).fontWeight(.semibold)
-        }
+        .padding(.leading, 20)
+        .frame(minWidth: 148, maxWidth: 210, alignment: .leading)
     }
 
     private func optional(_ binding: Binding<Double?>, _ fallback: Double) -> Binding<Double> {
@@ -546,9 +544,11 @@ private struct NumberField: View {
     let step: Double
     @Binding var value: Double
     var width: CGFloat = 54
+    var relation: String?
 
     var body: some View {
         HStack(spacing: 6) {
+            if let relation { Text(relation).frame(width: 14) }
             TextField(title, value: Binding(
                 get: { value },
                 set: { value = min(range.upperBound, max(range.lowerBound, $0)) }
@@ -605,7 +605,7 @@ private struct GeneralPane: View {
                     if enabled != app.launchAtLoginEnabled { app.toggleLaunchAtLogin() }
                     launchAtLogin = app.launchAtLoginEnabled
                 }))
-            } header: { PaneHeading(title: L("启动"), icon: "power") }
+            } header: { PaneHeading(title: L("启动")) }
             Section {
                 Toggle(L("显示 GPU"), isOn: $showGPU)
                     .disabled(iconOnly)
@@ -619,7 +619,7 @@ private struct GeneralPane: View {
                     Text(L("显存占用")).tag(RingMetric.memory)
                 }
                 .disabled(iconOnly || !showGPU)
-            } header: { PaneHeading(title: L("菜单栏显示"), icon: "menubar.rectangle") } footer: {
+            } header: { PaneHeading(title: L("菜单栏显示")) } footer: {
                 Text(L("显示选项立即生效。单台机器自动隐藏标签。隐藏 GPU 读数不会停止后台采样。")).preferenceNote()
             }
         }
@@ -631,7 +631,13 @@ private struct GeneralPane: View {
     }
 }
 
-// MARK: 链路与采样
+private func detailRows<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 12, content: content)
+        .padding(.leading, 14)
+        .padding(.vertical, 8)
+}
+
+// MARK: 监控设置
 
 private struct LinkPane: View {
     @Binding var settings: AppSettings
@@ -642,8 +648,8 @@ private struct LinkPane: View {
     var body: some View {
         Form {
             Section {
-                Picker(L("监控节点"), selection: $pinned) {
-                    Text(L("自动（跟随活动连接）")).tag("")
+                Picker(L("监控设备"), selection: $pinned) {
+                    Text(L("自动跟随正在使用的设备")).tag("")
                     if !pinned.isEmpty && !peers.contains(where: { $0.ip4 == pinned }) {
                         Text(L("%@（当前不可用）", pinned)).tag(pinned)
                     }
@@ -652,46 +658,56 @@ private struct LinkPane: View {
                     }
                 }
                 .onChange(of: pinned) { (NSApp.delegate as? AppDelegate)?.pinnedPeerIP = $0 }
-                Toggle(L("自动探测链路"), isOn: $autoProbe)
+                Toggle(L("自动检测直连或中转"), isOn: $autoProbe)
                     .onChange(of: autoProbe) { (NSApp.delegate as? AppDelegate)?.autoProbeEnabled = $0 }
-            } header: { PaneHeading(title: L("监控目标"), icon: "scope") } footer: {
-                Text(L("节点选择与自动探测立即生效。关闭自动探测后，仍可在菜单中点「立即刷新」。")).preferenceNote()
+            } header: { PaneHeading(title: L("远程连接")) } footer: {
+                Text(L("这两项立即生效。关闭自动检测后，可在菜单中点「立即刷新」。")).preferenceNote()
             }
-            Section {
-                NumberRow(title: L("检查间隔"), unit: L("秒"), range: 1...600, step: 1, value: $settings.pollInterval,
-                          hint: L("读一次本机 Tailscale / RustDesk 状态，不发任何网络包"))
-                NumberRow(title: L("直连复核间隔"), unit: L("秒"), range: 2...3600, step: 1, value: $settings.directRecheck,
-                          hint: L("连接活跃时用 tailscale ping 复核链路的间隔"))
-                NumberRow(title: L("中转复核间隔"), unit: L("秒"), range: 2...3600, step: 5, value: $settings.relayRecheck)
-                NumberRow(title: L("活跃流量阈值"), unit: "KB", range: 0...100_000, step: 1, value: Binding(
-                    get: { settings.activityThreshold / 1024 },
-                    set: { settings.activityThreshold = $0 * 1024 }
-                ), hint: L("一个检查间隔内流量超过它，才算正在使用这台机器"))
-            } header: { PaneHeading(title: L("链路检测"), icon: "network") }
-
             Section {
                 Toggle(L("启用 GPU 后台监控"), isOn: $settings.gpuMonitoring)
-                Toggle(isOn: $settings.gpuKeepAlive) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L("保持连接（推荐）"))
-                        Text(L("每台机器复用一条 SSH 连接采集 GPU 和进程信息。关闭后每次采样都要重新连接。"))
-                            .preferenceNote()
-                    }
+                if settings.gpuMonitoring {
+                    NumberRow(title: L("刷新间隔"), unit: L("秒"), range: 5...3600, step: 5, value: $settings.gpuInterval)
                 }
-                NumberRow(title: L("采样间隔"), unit: L("秒"), range: 5...3600, step: 5, value: $settings.gpuInterval)
-                NumberRow(title: L("空闲采样间隔"), unit: L("秒"), range: 5...7200, step: 10, value: $settings.gpuIdleInterval,
-                          hint: L("所有机器持续空闲后改用这个更长的间隔，有机器开跑立即恢复"))
-                IntRow(title: L("降频前连续空闲次数"), range: 1...1000, value: $settings.idleStreakLimit)
-                NumberRow(title: L("SSH 超时"), unit: L("秒"), range: 2...120, step: 1, value: $settings.sshTimeout,
-                          hint: L("连不上会自动重试一次，再不行才判为离线"))
-            } header: { PaneHeading(title: L("GPU 采样"), icon: "cpu") }
+            } header: { PaneHeading(title: L("GPU 监控")) } footer: {
+                Text(L("保存后生效。关闭监控会停止读取 GPU，也会暂停实验结束提醒和自动归档。")).preferenceNote()
+            }
 
             Section {
-                IntRow(title: L("直连端口"), range: 1...65535, value: $settings.rustDeskDirectPort)
-                IntRow(title: L("中继端口（hbbr）"), range: 1...65535, value: $settings.rustDeskRelayPort)
-            } header: { PaneHeading(title: L("RustDesk 端口"), icon: "cable.connector") } footer: {
-                Text(L("改过 RustDesk 服务器端口才需要动。")).preferenceNote()
-            }
+                DisclosureGroup(L("网络检测与 RustDesk 端口")) {
+                    detailRows {
+                        NumberRow(title: L("本机状态检查间隔"), unit: L("秒"), range: 1...600, step: 1, value: $settings.pollInterval,
+                                  hint: L("只查看本机的 Tailscale 和 RustDesk 状态，不联系远程设备。"))
+                        NumberRow(title: L("直连时的检查间隔"), unit: L("秒"), range: 2...3600, step: 1, value: $settings.directRecheck,
+                                  hint: L("需要确认连接方式时，才向远程设备发送请求。"))
+                        NumberRow(title: L("中转时的检查间隔"), unit: L("秒"), range: 2...3600, step: 5, value: $settings.relayRecheck)
+                        NumberRow(title: L("判断设备正在使用的流量下限"), unit: "KB", range: 0...100_000, step: 1, value: Binding(
+                            get: { settings.activityThreshold / 1024 },
+                            set: { settings.activityThreshold = $0 * 1024 }
+                        ), hint: L("两次检查之间收发的数据超过此值，就认为设备正在使用。"))
+                        Divider()
+                        PaneHeading(title: L("RustDesk 端口"))
+                        IntRow(title: L("直连端口"), range: 1...65535, value: $settings.rustDeskDirectPort)
+                        IntRow(title: L("中继端口（hbbr）"), range: 1...65535, value: $settings.rustDeskRelayPort)
+                        Text(L("仅在 RustDesk 使用自定义端口时修改。")).preferenceNote()
+                    }
+                }
+                DisclosureGroup(L("GPU 空闲刷新与 SSH 连接")) {
+                    detailRows {
+                        NumberRow(title: L("空闲时的刷新间隔"), unit: L("秒"), range: 5...7200, step: 10, value: $settings.gpuIdleInterval,
+                                  hint: L("所有可用机器持续空闲后使用此间隔。有任务运行时恢复正常刷新。"))
+                        IntRow(title: L("空闲多久后切换（刷新周期数）"), range: 1...1000, value: $settings.idleStreakLimit)
+                        Toggle(isOn: $settings.gpuKeepAlive) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(L("保持 SSH 连接"))
+                                Text(L("关闭后，每次刷新都会重新连接。"))
+                                    .preferenceNote()
+                            }
+                        }
+                        NumberRow(title: L("等待 SSH 连接的最长时间"), unit: L("秒"), range: 2...120, step: 1, value: $settings.sshTimeout,
+                                  hint: L("连接失败后重试一次，仍无法连接才标记为离线。"))
+                    }
+                }
+            } header: { PaneHeading(title: L("高级设置")) }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -729,18 +745,18 @@ private struct NotifyPane: View {
     var body: some View {
         Form {
             Section {
-                toggle(L("实验结束"), L("机器从运行中变为空闲时提醒，附带本轮运行时长"), $settings.notifyExperimentDone)
-                toggle(L("机器离线 / 恢复"), L("连续两轮连不上才提醒，一次网络抖动不会打扰你"), $settings.notifyHostOffline)
-                toggle(L("链路从直连掉到中转"), L("正在使用的连接改走中转时提醒（中转通常更卡）"), $settings.notifyRelay)
-            } header: { PaneHeading(title: L("通知"), icon: "bell") }
+                toggle(L("实验结束"), L("从运行中转为空闲时提醒，附本次运行时长。"), $settings.notifyExperimentDone)
+                toggle(L("机器离线或恢复连接"), L("连续两轮连接失败后提醒，恢复时再次通知。"), $settings.notifyHostOffline)
+                toggle(L("直连转为中转"), L("仅在连接活跃时提醒。中转可能增加延迟。"), $settings.notifyRelay)
+            } header: { PaneHeading(title: L("通知")) }
 
             Section {
                 Toggle(L("实验结束自动归档"), isOn: $settings.archiveEnabled)
                 if settings.archiveEnabled {
                     PathRow(title: L("归档目录"), path: $settings.archiveDirectory, chooseDirectory: true)
                 }
-            } header: { PaneHeading(title: L("实验记录"), icon: "doc.text") } footer: {
-                Text(L("连续三帧空闲后生成 Markdown 笔记，包含主机显示名和进程短名。可选择 Obsidian 文件夹，关闭通知仍会归档。"))
+            } header: { PaneHeading(title: L("实验记录")) } footer: {
+                Text(L("连续 3 次空闲后，将主机显示名和进程短名写入 Markdown 笔记。可选用 Obsidian 文件夹。关闭通知不影响归档。"))
                     .preferenceNote()
             }
 
@@ -759,7 +775,7 @@ private struct NotifyPane: View {
                     Text(L("当前不是以 .app 方式运行，通知只会打印到终端。")).preferenceNote()
                 }
             } footer: {
-                Text(L("收不到的话，到「系统设置 → 通知」里允许 NodeBar。")).preferenceNote()
+                Text(L("若未收到通知，请在系统设置中允许 NodeBar 发送通知。")).preferenceNote()
             }
         }
         .formStyle(.grouped)
@@ -784,58 +800,83 @@ private struct PathsPane: View {
     var body: some View {
         Form {
             Section {
-                Picker(L("Tailscale 命令"), selection: Binding(
-                    get: { settings.tailscaleCLI == nil },
-                    set: { settings.tailscaleCLI = $0 ? nil : (settings.tailscaleCLI ?? Tailscale.candidates.first) }
-                )) {
-                    Text(L("自动查找")).tag(true)
-                    Text(L("指定路径")).tag(false)
-                }
-                if settings.tailscaleCLI != nil {
-                    PathRow(title: L("路径"), path: Binding(
-                        get: { settings.tailscaleCLI ?? "" },
-                        set: { settings.tailscaleCLI = $0 }
-                    ), chooseDirectory: false, mustBeExecutable: true)
-                }
-                PathRow(title: L("Tailscale 应用"), path: $settings.tailscaleApp, chooseDirectory: false, allowsPackages: true)
-            } header: { PaneHeading(title: "Tailscale", icon: "network") }
-
-            Section {
-                PathRow(title: L("RustDesk 应用"), path: $settings.rustDeskApp, chooseDirectory: false, allowsPackages: true)
-                PathRow(title: L("RustDesk 配置目录"), path: $settings.rustDeskConfigDir, chooseDirectory: true)
-            } header: { PaneHeading(title: "RustDesk", icon: "display") } footer: {
-                Text(L("应用位置也用来识别 RustDesk 进程，装在别处时必须改这里。")).preferenceNote()
-            }
-
-            Section {
-                Picker(L("用哪个终端打开"), selection: $settings.sshTerminal) {
+                Picker(L("默认终端"), selection: $settings.sshTerminal) {
                     ForEach(SSHTerminal.allCases, id: \.self) { Text($0 == .terminal ? L("终端.app") : "kitty").tag($0) }
                 }
                 if settings.sshTerminal == .kitty {
                     PathRow(title: L("kitty 应用"), path: $settings.kittyApp, chooseDirectory: false, allowsPackages: true)
                 }
-            } header: { PaneHeading(title: L("SSH 登录"), icon: "terminal") } footer: {
-                Text(L("菜单里「SSH 登录」打开的终端。kitty 的多个登录窗口会共用同一个 kitty 进程。"))
+            } header: { PaneHeading(title: L("SSH 登录")) } footer: {
+                Text(L("从菜单登录远程机器时，会打开这个终端。"))
                     .preferenceNote()
             }
 
             Section {
-                PathRow(title: L("ssh 命令"), path: $settings.sshPath, chooseDirectory: false, mustBeExecutable: true)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(L("命令搜索路径"))
-                    TextField(L("命令搜索路径"), text: $settings.searchPath)
-                        .labelsHidden()
-                        .font(.system(.body, design: .monospaced))
-                        .textFieldStyle(.roundedBorder)
-                        .help(settings.searchPath)
+                DisclosureGroup {
+                    detailRows {
+                        PathRow(title: L("Tailscale 应用"), path: $settings.tailscaleApp, chooseDirectory: false, allowsPackages: true)
+                        Picker(L("Tailscale 命令"), selection: Binding(
+                            get: { settings.tailscaleCLI == nil },
+                            set: { settings.tailscaleCLI = $0 ? nil : (settings.tailscaleCLI ?? Tailscale.candidates.first) }
+                        )) {
+                            Text(L("自动查找")).tag(true)
+                            Text(L("指定路径")).tag(false)
+                        }
+                        if settings.tailscaleCLI != nil {
+                            PathRow(title: L("路径"), path: Binding(
+                                get: { settings.tailscaleCLI ?? "" },
+                                set: { settings.tailscaleCLI = $0 }
+                            ), chooseDirectory: false, mustBeExecutable: true)
+                        }
+                    }
+                } label: {
+                    appLocation("Tailscale", path: settings.resolvedTailscaleApp)
                 }
-            } header: { PaneHeading(title: L("外部命令"), icon: "folder") } footer: {
-                Text(L("从菜单栏启动的程序拿不到终端里的 PATH，这里列出查找外部命令的目录，用英文冒号分隔。"))
-                    .preferenceNote()
+                DisclosureGroup {
+                    detailRows {
+                        PathRow(title: L("RustDesk 应用"), path: $settings.rustDeskApp, chooseDirectory: false, allowsPackages: true)
+                        PathRow(title: L("RustDesk 配置目录"), path: $settings.rustDeskConfigDir, chooseDirectory: true)
+                    }
+                } label: {
+                    appLocation("RustDesk", path: settings.resolvedRustDeskApp)
+                }
+            } header: { PaneHeading(title: L("应用位置")) } footer: {
+                Text(L("只需设置你用到的应用。找不到时，展开对应行选择安装位置。")).preferenceNote()
             }
+
+            Section {
+                DisclosureGroup {
+                    detailRows {
+                        PathRow(title: L("ssh 命令"), path: $settings.sshPath, chooseDirectory: false, mustBeExecutable: true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("命令搜索路径"))
+                            TextField(L("命令搜索路径"), text: $settings.searchPath)
+                                .labelsHidden()
+                                .font(.system(.body, design: .monospaced))
+                                .textFieldStyle(.roundedBorder)
+                                .help(settings.searchPath)
+                        }
+                        Text(L("仅在需要指定 SSH 程序或找不到命令时修改。多个目录用英文冒号分隔。")).preferenceNote()
+                    }
+                } label: {
+                    LabeledContent(L("SSH 命令与搜索路径"), value: sshSummary)
+                }
+            } header: { PaneHeading(title: L("高级设置")) }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+    }
+
+    private var sshSummary: String {
+        guard FileManager.default.isExecutableFile(atPath: settings.resolvedSSHPath) else {
+            return L("请检查 SSH 路径")
+        }
+        return settings.sshPath == AppSettings().sshPath ? L("系统 SSH") : L("自定义 SSH")
+    }
+
+    private func appLocation(_ name: String, path: String) -> some View {
+        let found = Bundle(path: path)?.executableURL != nil
+        return LabeledContent(name, value: found ? L("已找到应用") : L("未找到应用"))
     }
 }
 
