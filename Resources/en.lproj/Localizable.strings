@@ -343,7 +343,7 @@
 "GPU 占用结束时提醒。使用启动脚本还可报告退出码和进度停滞。" = "Get GPU release alerts. The optional launcher also reports exit codes and stalled progress.";
 "确认任务结束后，将主机显示名和进程短名写入 Markdown 笔记。可选用 Obsidian 文件夹。关闭通知不影响归档。" = "Save the host alias and process name to a Markdown note when a job ends. You can use an Obsidian folder. Alerts are optional.";
 "已释放 GPU，结果未知" = "GPU released, outcome unknown";
-"进度已停滞 15 分钟" = "No progress update for 15 minutes";
+"15 分钟未收到进度更新" = "No progress update for 15 minutes";
 "正常退出" = "Exited normally";
 "异常退出，退出码 %@" = "Abnormal exit (code %@)";
 "卡 %@ · " = "GPU %@ · ";
@@ -368,3 +368,10 @@
 "检查超时。请确认 SSH 连接后重试。" = "Check timed out. Verify SSH access and try again.";
 "正在核对进程和 GPU 读数。" = "Checking processes and GPU readings.";
 "展开机器可查看每张卡的可用显存。「可开训」表示当前空闲，请核对任务需要的显存。「无法确认进程」时只按利用率和总占用判断。进程连续 3 次消失后提示已释放 GPU，训练结果以退出码或日志为准。" = "Open a host to check free memory per GPU. Available means idle. Check your job's memory requirements. Without process data, only utilization and total memory count. Three consecutive absences confirm GPU release. Check the exit code or logs for the outcome.";
+"疑似停滞" = "Possible stall";
+"任务占用显存且所有相关 GPU 的利用率持续 15 分钟不超过 3% 时提醒。有进度记录时以进度为准。" = "Alert when a job holds memory and all of its GPUs stay at or below 3% for 15 minutes. Progress updates take priority.";
+"疑似停滞，GPU 已持续低负载 15 分钟" = "Possible stall after 15 minutes of low GPU use";
+"内存不足（OOM），退出码 %@" = "Out of memory (OOM), exit code %@";
+"Python 报错（Traceback），退出码 %@" = "Python traceback, exit code %@";
+"%@ 条记录待归档，将自动重试" = "Pending notes · %@ · Retrying automatically";
+"归档已暂停，%@ 条记录待写入" = "Archiving paused · %@ pending";

@@ -57,6 +57,10 @@ extension AppDelegate {
     func populateMenu(snapshot: Snapshot, gpu: [GPUHostStatus], settings: AppSettings, issues: [SettingsIssue]) {
         building.addItem(linkItem(snapshot))
         appendGPUSection(gpu, settings: settings)
+        if pendingNotes > 0 {
+            let title = settings.archiveEnabled ? L("%@ 条记录待归档，将自动重试", pendingNotes) : L("归档已暂停，%@ 条记录待写入", pendingNotes)
+            building.addItem(actionItem(title, #selector(openArchiveSettings), symbol: "exclamationmark.triangle"))
+        }
 
         building.addItem(.separator())
         building.addItem(actionItem(L("立即刷新"), #selector(refreshNow), symbol: "arrow.clockwise", key: "r"))
@@ -156,6 +160,10 @@ extension AppDelegate {
         return item
     }
 
+    @objc private func openArchiveSettings() {
+        PreferencesWindowController.shared.show(tab: .notify)
+    }
+
     // MARK: - GPU 菜单区
 
     private func appendGPUSection(_ gpu: [GPUHostStatus], settings: AppSettings) {
@@ -228,7 +236,8 @@ extension AppDelegate {
                 sub.addItem(Self.sectionHeader(L("活跃进程 · 显存 · 已运行")))
                 for process in status.processes.prefix(5) {
                     let prefix = process.cardIndex.map { L("卡 %@ · ", $0) } ?? ""
-                    sub.addItem(Self.detailItem(prefix + process.menuLine))
+                    let pid = process.pid.map { " · PID \($0)" } ?? ""
+                    sub.addItem(Self.detailItem(prefix + process.menuLine + pid))
                 }
                 if status.processes.count > 5 {
                     sub.addItem(Self.detailItem(L("另有 %@ 个进程", status.processes.count - 5)))

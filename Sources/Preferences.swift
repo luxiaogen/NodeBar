@@ -765,6 +765,7 @@ private struct NotifyPane: View {
         Form {
             Section {
                 toggle(L("实验结束"), L("GPU 占用结束时提醒。使用启动脚本还可报告退出码和进度停滞。"), $settings.notifyExperimentDone)
+                toggle(L("疑似停滞"), L("任务占用显存且所有相关 GPU 的利用率持续 15 分钟不超过 3% 时提醒。有进度记录时以进度为准。"), $settings.notifyLowUsage)
                 toggle(L("机器离线或恢复连接"), L("连续两轮连接失败后提醒，恢复时再次通知。"), $settings.notifyHostOffline)
                 toggle(L("直连转为中转"), L("仅在连接活跃时提醒。中转可能增加延迟。"), $settings.notifyRelay)
             } header: { PaneHeading(title: L("通知")) }

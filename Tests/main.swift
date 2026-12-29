@@ -278,6 +278,9 @@ sampleLink.peerLabel = "Lab"
 sampleLink.state = .direct(endpoint: "192.0.2.2:41641", ms: 12)
 sampleLink.relayServer = "192.0.2.3"
 check(prefs.tab == .general, "preferences open on General")
+display.pendingNotes = 2
+check(dropdown(2).items.contains { $0.title.contains("2 条记录待写入") && $0.action != nil }, "archive warning links to settings")
+display.pendingNotes = 0
 let twoHosts = dropdown(2)
 let rows = twoHosts.items.filter { !$0.isSeparatorItem }
 check(rows.count == 9 && twoHosts.items.count == 12 && rows.map(\.keyEquivalent).filter { !$0.isEmpty } == ["r", ",", "q"],
@@ -614,6 +617,41 @@ do {
           "exit code reports failure once")
     wrapped = try JSONDecoder().decode(TrainingTracker.self, from: JSONEncoder().encode(wrapped))
     check(runFrame("1903 137 1002 1905", active: false).isEmpty, "no duplicate exit after restart")
+    var backToBack = TrainingTracker()
+    let next = replay(tiny.replacingOccurrences(of: "42 512", with: "45 512"))
+    _ = backToBack.observe(small, host: host, now: now)
+    for _ in 1...2 { _ = backToBack.observe(next, host: host, now: now) }
+    let one = backToBack.observe(next, host: host, now: now)
+    for _ in 1...2 { _ = backToBack.observe(base, host: host, now: now) }
+    let two = backToBack.observe(base, host: host, now: now)
+    check(one.count == 1 && one[0].name.contains("PID 42") && two.count == 1 && two[0].name.contains("PID 45"),
+          "back-to-back runs on same card notify separately even without idle interval")
+    func outcome(_ id: Int, _ code: Int, _ reason: Int) -> TrainingNotice.Outcome? {
+        wrapped.observe(replay("@run \(id) 301 100 101 \(code) 0 \(reason) 102"), host: host, now: now).first?.outcome
+    }
+    check(outcome(110, 1, 1) == .oom(1) && outcome(111, 2, 2) == .traceback(2), "explicit log evidence disambiguates failures")
+    check(outcome(112, 137, 0) == .exited(137) && outcome(113, 0, 1) == .exited(0),
+          "no OOM inference from SIGKILL or a recovered error")
+    check(replay("@run 100 300 100 105 1 0 9 110")[0].snapshot == nil, "reject invalid launcher reason")
+    var idleWatch = TrainingTracker()
+    func low(_ seconds: Int, _ data: [GPUCard], enabled: Bool = true) -> [TrainingNotice] {
+        idleWatch.observe(data, host: host, now: now.addingTimeInterval(Double(seconds)), watchLowUsage: enabled)
+    }
+    check(low(0, small, enabled: false).isEmpty && low(901, small, enabled: false).isEmpty,
+          "prolonged low usage reminders are opt-in")
+    _ = low(902, small)
+    _ = low(1801, denied)
+    check(low(1802, small).isEmpty && low(2701, small).isEmpty, "missing query resets low usage timer")
+    check(low(2702, small).first?.outcome == .lowUsage && low(3000, small).isEmpty, "suspected stall alerts once and never ends job")
+    _ = low(3001, replay(tiny, util: 80))
+    _ = low(3002, small)
+    check(low(3902, small).first?.outcome == .lowUsage, "activity rearms suspected stall")
+    check(low(3903, replay("@run 99 100 100 0 0 3900 3903\n" + tiny.replacingOccurrences(of: " C - ", with: " C 99.100 "))).isEmpty,
+          "fresh progress is stronger than utilization")
+    var noGap = TrainingTracker()
+    _ = noGap.observe(small, host: host, now: now, watchLowUsage: true, maxGap: 90)
+    check(noGap.observe(small, host: host, now: now.addingTimeInterval(1000), watchLowUsage: true, maxGap: 90).isEmpty,
+          "sleep and long gaps cannot count as sustained low use")
     let brief = wrapped.observe(replay("@run 101 300 200 205 0 0 210"), host: host, now: now)
     check(brief.first?.outcome == .exited(0), "explicit completion survives jobs between polls")
 }
@@ -639,10 +677,12 @@ func notes() -> [String] {
     (try! fm.contentsOfDirectory(atPath: vault)).filter { $0.hasSuffix(".md") }
 }
 var archiveSettings = AppSettings()
+check(!archiveSettings.notifyLowUsage, "low usage alerts disabled by default")
+archiveSettings.notifyLowUsage = true
 archiveSettings.archiveEnabled = true
 archiveSettings.archiveDirectory = "~/Research #1"
 let (parsedArchive, archiveIssues) = Settings.parse(Settings.render(archiveSettings))
-check(archiveIssues.isEmpty && parsedArchive.archiveEnabled && parsedArchive.archiveDirectory == "~/Research #1",
+check(archiveIssues.isEmpty && parsedArchive.notifyLowUsage && parsedArchive.archiveEnabled && parsedArchive.archiveDirectory == "~/Research #1",
       "archive settings round trip including spaces and #")
 let started = Date(timeIntervalSince1970: 1_780_000_000)
 let ended = started.addingTimeInterval(90_061)
@@ -664,6 +704,28 @@ do {
     check(try String(contentsOfFile: recordPath) == record, "write failure leaves existing file untouched")
 }
 
+do {
+    let spool = home + "/spool"
+    let destination = home + "/delayed-vault"
+    var queue = ArchiveQueue(directory: spool)
+    queue.enqueue(run, label: "demo", end: ended, outcome: "result")
+    queue.flush(to: destination)
+    check(queue.count == 1 && !fm.fileExists(atPath: destination), "archive failure remains queued without creating a vault")
+    queue = ArchiveQueue(directory: spool)
+    check(queue.count == 1, "archive outbox survives restart")
+    try fm.createDirectory(atPath: destination, withIntermediateDirectories: false)
+    let pendingFile = try fm.contentsOfDirectory(atPath: spool).first!
+    let collision = destination + "/" + pendingFile
+    write("existing note", collision)
+    queue.flush(to: destination)
+    check(queue.count == 1 && (try? String(contentsOfFile: collision)) == "existing note", "never replace a same-name note")
+    try fm.removeItem(atPath: collision)
+    try fm.copyItem(atPath: spool + "/" + pendingFile, toPath: collision)
+    queue.flush(to: destination)
+    queue.flush(to: destination)
+    let files = try fm.contentsOfDirectory(atPath: destination)
+    check(queue.count == 0 && files.count == 1 && ArchiveQueue(directory: spool).count == 0, "successful retry drains the outbox exactly once")
+}
 var incomplete = GPULoadJudge()
 _ = incomplete.next(cards: cards(2, 500, lastUtil: 85), previous: .unknown, host: host)
 let duplicate = Array(repeating: cards(1, 500)[0], count: 2)
@@ -801,6 +863,11 @@ do {
     check(output.ok && !output.out.contains("secret") && sample.desktopMiB == 1200 &&
           sample.jobs.first?.name == "train.py" && sample.jobs.first?.owner == "99.456",
           "actual XML shell protocol, sanitized names, PID ancestry, launcher identity")
+    write("1\n", runs + boot + ".101.345.reason")
+    let recent = Int(Date().timeIntervalSince1970) - 10
+    write("101 345 \(recent) \(recent + 2) 1 0\n", runs + boot + ".101.345.run")
+    let evidence = Shell.run("/bin/sh", ["-c", script])
+    check(evidence.out.contains("@run 101 345 \(recent) \(recent + 2) 1 0 1 "), "launcher OOM flag crosses the actual SSH sampling protocol")
     try fm.removeItem(atPath: proc + "42/stat")
     let raced = Shell.run("/bin/sh", ["-c", script])
     check(raced.ok && !raced.out.contains("@verified"), "vanishing PID cannot complete a query")
@@ -943,14 +1010,20 @@ sample("busy", .running, 2)
 for _ in 1...2 { sample("idle", .unknown, 2) }
 sample("idle", .idle, 3)
 check(wait { notes().count == 2 }, "next run has its own note")
+var pendingArchiveCount = 0
+watcher.onArchivePending = { pendingArchiveCount = $0 }
 settings.archiveDirectory = vault + "/missing"
 Settings.save(settings)
 sample("limited", .running, 3)
 for _ in 1...2 { sample("idle", .unknown, 3) }
 sample("idle", .idle, 4)
 sample("idle", .idle, 4)
-watcher.stop()
+check(wait { pendingArchiveCount == 1 }, "missing vault publishes a pending count to the menu")
 check(!fm.fileExists(atPath: settings.archiveDirectory) && notes().count == 2, "missing directory does not create files or repeat events")
+settings.archiveDirectory = vault
+Settings.save(settings)
+check(wait { pendingArchiveCount == 0 && notes().count == 3 } && finished == 4, "changing to an available vault retries without duplicate notification")
+watcher.stop()
 do {
     let cardData = """
     0, GPU-A, Enabled, 27500, Demo, 0, 2750, 32607

@@ -47,6 +47,7 @@ struct GPUExperiment: Codable {
     private var primary: GPUProcess?
 
     var primaryName: String? { primary?.name }
+    var primaryPID: Int? { primary?.pid }
 
     init(startedAt: Date) { self.startedAt = startedAt }
 
@@ -57,22 +58,7 @@ struct GPUExperiment: Codable {
         }
     }
 
-    private static let writer = DispatchQueue(label: "nodebar.archive", qos: .utility)
-
-    func archive(label: String, endedAt: Date, directory: String, outcome: String? = nil) {
-        Self.writer.async {
-            do {
-                try write(label: label, endedAt: endedAt, directory: directory, outcome: outcome)
-            } catch {
-                // 文件系统错误的描述通常带有完整的私人路径。
-                NSLog("NodeBar 实验归档写入失败（错误码 %ld）", (error as NSError).code)
-            }
-        }
-    }
-
-    func write(label: String, endedAt: Date, directory: String, outcome: String? = nil) throws {
-        let path = (directory as NSString).expandingTildeInPath
-        guard path.hasPrefix("/") else { throw CocoaError(.fileWriteInvalidFileName) }
+    func note(label: String, endedAt: Date, outcome: String?) -> (filename: String, data: Data) {
         let date = ISO8601DateFormatter()
         date.timeZone = .current
         let end = date.string(from: endedAt)
@@ -91,7 +77,14 @@ struct GPUExperiment: Codable {
         """
         if let outcome { text += "- 结果：\(outcome)\n" }
         let filename = "NodeBar-\(end.prefix(19).replacingOccurrences(of: ":", with: "-"))-\(UUID().uuidString.prefix(8)).md"
-        let file = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent(filename)
-        try Data(text.utf8).write(to: file, options: .withoutOverwriting)
+        return (filename, Data(text.utf8))
+    }
+
+    func write(label: String, endedAt: Date, directory: String, outcome: String? = nil) throws {
+        let path = (directory as NSString).expandingTildeInPath
+        guard path.hasPrefix("/") else { throw CocoaError(.fileWriteInvalidFileName) }
+        let item = note(label: label, endedAt: endedAt, outcome: outcome)
+        let file = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent(item.filename)
+        try item.data.write(to: file, options: .withoutOverwriting)
     }
 }

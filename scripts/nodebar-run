@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Optional Linux launcher. Only numeric run metadata is shared with NodeBar."""
+import argparse
 import os
+import re
+import stat
 import signal
 import subprocess
 import sys
@@ -8,12 +11,47 @@ import time
 from pathlib import Path
 
 
+def file_state(path):
+    try:
+        info = path.stat()
+        if stat.S_ISREG(info.st_mode):
+            return info.st_ino, info.st_size, info.st_mtime_ns
+    except OSError:
+        pass
+    return None
+
+
+def failure_reason(path, before):
+    """Read at most 64 KiB of new output locally. Never return log text."""
+    after = file_state(path)
+    if not after or after == before:
+        return 0
+    inode, size, _ = after
+    offset = before[1] if before and inode == before[0] and size > before[1] else 0
+    try:
+        with path.open("rb") as f:
+            f.seek(max(offset, size - 65536))
+            tail = f.read(65536)
+    except OSError:
+        return 0
+    if re.search(rb"\b(?:out of memory|outofmemoryerror|oom|oom-kill(?:er)?)\b", tail, re.I):
+        return 1
+    return 2 if b"Traceback (most recent call last)" in tail else 0
+
+
 def main(args):
-    heartbeat = args[:1] == ["--heartbeat"]
-    if heartbeat:
-        args = args[1:]
+    parser = argparse.ArgumentParser()
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--heartbeat", action="store_true")
+    group.add_argument("--log", type=Path, help="existing or new training log")
+    group.add_argument("--status", type=Path, help="progress file updated by the training job")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    opts = parser.parse_args(args)
+    args = opts.command
     if not args:
-        sys.exit("usage: nodebar-run [--heartbeat] COMMAND [ARGS...]")
+        parser.error("expected COMMAND [ARGS...]")
+    source = opts.log or opts.status
+    before = file_state(source) if source else None
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     ticks = Path("/proc/self/stat").read_text().rsplit(") ", 1)[1].split()[19]
     root = Path.home() / ".local/state/nodebar/runs"
@@ -21,20 +59,33 @@ def main(args):
     pid = os.getpid()
     path = root / f"{boot}.{pid}.{ticks}.run"
     beat = path.with_suffix(".beat")
+    reason = path.with_suffix(".reason")
     start = int(time.time())
     for old in root.glob("*.run"):
         if old.stat().st_mtime < start - 7 * 86400:
             old.unlink(missing_ok=True)
             old.with_suffix(".beat").unlink(missing_ok=True)
+            old.with_suffix(".reason").unlink(missing_ok=True)
 
     def record(end=0, code=0):
-        progress = int(beat.stat().st_mtime) if heartbeat and beat.exists() else 0
+        progress = 0
+        if source or opts.heartbeat:
+            current = file_state(source or beat)
+            progress = max(start, min(int(time.time()), current[2] // 10**9)) if current else start
+        if code and source:
+            evidence = failure_reason(source, before)
+            if evidence:
+                # Keep the original six-column run record readable by NodeBar 1.9.
+                try:
+                    reason.write_text(f"{evidence}\n")
+                except OSError:
+                    pass
         tmp = path.with_suffix(".tmp")
         tmp.write_text(f"{pid} {ticks} {start} {end} {code} {progress}\n")
         tmp.replace(path)
 
     env = os.environ.copy()
-    if heartbeat:
+    if opts.heartbeat:
         beat.touch()
         env["NODEBAR_HEARTBEAT"] = str(beat)
     record()

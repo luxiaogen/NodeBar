@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let menu = NSMenu()
     let monitor = LinkMonitor()
     let gpuWatcher = GPUWatcher()
+    var pendingNotes = 0
     @Published private(set) var snapshot = Snapshot()
     private(set) var gpuStatuses: [GPUHostStatus] = []
     /// 菜单是否正打开。关着时不重建菜单，只更新状态栏标题——每 2 秒重建一次菜单纯属浪费。
@@ -110,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 let ran = duration.map { L("，共运行约 %@", Format.duration($0)) } ?? ""
                 Notifier.post(title: L("%@ 实验结束", label), body: L("GPU 利用率和显存都已回落到空闲水平%@。", ran))
             case .training(let label, let notice):
-                guard settings.notifyExperimentDone else { return }
+                guard (notice.outcome == .lowUsage ? settings.notifyLowUsage : settings.notifyExperimentDone) else { return }
                 let duration = Format.duration(notice.end.timeIntervalSince(notice.experiment.startedAt))
                 Notifier.post(title: "\(label) · \(notice.summary)", body: "\(notice.name) · \(duration)")
             case .hostOffline(let label, let reason):
@@ -120,6 +121,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard settings.notifyHostOffline else { return }
                 Notifier.post(title: L("%@ 已恢复连接", label), body: L("GPU 监控已恢复。"))
             }
+        }
+        gpuWatcher.onArchivePending = { [weak self] count in
+            guard let self, self.pendingNotes != count else { return }
+            self.pendingNotes = count
+            self.refreshUI()
         }
         gpuWatcher.start()
         // 睡眠后常驻 ssh 连接多半已失效，唤醒时立刻重建，而不是等保活超时。

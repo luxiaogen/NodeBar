@@ -2,22 +2,32 @@ import Foundation
 
 struct RunSignal {
     let id: String
+    let pid: Int32
     let start: Date
     let end: Date?
-    let code: Int
     let stalled: Bool
+    let hasProgress: Bool
+    let outcome: TrainingNotice.Outcome
 
     init?(_ fields: [Substring]) {
-        guard fields.count == 8, let pid = Int32(fields[1]), pid > 0,
+        guard fields.count == 8 || fields.count == 9, let pid = Int32(fields[1]), pid > 0,
               let birth = UInt64(fields[2]), let start = UInt32(fields[3]),
               let end = UInt32(fields[4]), let code = UInt8(fields[5]),
-              let beat = UInt32(fields[6]), let now = UInt32(fields[7]),
+              let beat = UInt32(fields[6]), let now = UInt32(fields.last!),
+              let reason = UInt8(fields.count == 9 ? fields[7] : "0"), reason <= 2,
               start <= now, end == 0 || (start <= end && end <= now),
               beat == 0 || (start <= beat && beat <= now) else { return nil }
+        self.pid = pid
         id = "\(pid).\(birth)"
         self.start = Date(timeIntervalSince1970: Double(start))
         self.end = end == 0 ? nil : Date(timeIntervalSince1970: Double(end))
-        self.code = Int(code)
+        switch (code, reason) {
+        case (0, _): outcome = .exited(0)
+        case (_, 1): outcome = .oom(Int(code))
+        case (_, 2): outcome = .traceback(Int(code))
+        default: outcome = .exited(Int(code))
+        }
+        hasProgress = beat > 0
         stalled = end == 0 && beat > 0 && now - beat >= 900
     }
 }

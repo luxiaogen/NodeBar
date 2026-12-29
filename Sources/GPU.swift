@@ -195,7 +195,12 @@ enum GPUProbe {
         for file in "$HOME/.local/state/nodebar/runs/$boot".*.run; do
             [ -f "$file" ] || continue
             read -r record < "$file" || continue
-            printf '@run %s %s\n' "$record" "$now"
+            reason=0
+            if [ -f "${file%.run}.reason" ]; then
+                read -r reason < "${file%.run}.reason" || reason=0
+                case "$reason" in 1|2) ;; *) reason=0 ;; esac
+            fi
+            printf '@run %s %s %s\n' "$record" "$reason" "$now"
         done
         printf '%s\n' "$rows"
     } |
@@ -212,8 +217,8 @@ enum GPUProbe {
     }
     /^@run / {
         split($0, r, " ")
-        if ($0 !~ /^@run [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+$/) next
-        if (r[5] != 0 && r[5] + 604800 < r[8]) next
+        if ($0 !~ /^@run [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-2] [0-9]+$/) next
+        if (r[5] != 0 && r[5] + 604800 < r[9]) next
         if (r[5] == 0) {
             if (proc(r[2]) != r[3]) next
             launcher[r[2]] = r[3]
@@ -701,6 +706,10 @@ enum GPUEvent {
 final class GPUWatcher {
     var onUpdate: (([GPUHostStatus]) -> Void)?
     var onEvent: ((GPUEvent) -> Void)?
+    var onArchivePending: ((Int) -> Void)?
+    private let archiveWriter = DispatchQueue(label: "nodebar.archive", qos: .utility)
+    private let archives: ArchiveQueue?
+    private var retryTimer: DispatchSourceTimer?
 
     private let queue = DispatchQueue(label: "link.gpu.watch")
     private let probeQueue = DispatchQueue(label: "link.gpu.probe", attributes: .concurrent)
@@ -711,7 +720,26 @@ final class GPUWatcher {
     private var statuses: [GPUHostStatus] = []
     private var journals: [String: TrainingJournal] = [:]
     private let journalDirectory: String?
-    init(journalDirectory: String? = Settings.directory) { self.journalDirectory = journalDirectory }
+    init(journalDirectory: String? = Settings.directory) {
+        self.journalDirectory = journalDirectory
+        archives = journalDirectory.map { ArchiveQueue(directory: $0 + "/Pending Notes") }
+    }
+
+    private func flushArchives() {
+        guard let archives else { return }
+        let target = settings.archiveEnabled ? settings.archiveDirectory : nil
+        archiveWriter.async { [weak self] in
+            if let target { archives.flush(to: target) }
+            let count = archives.count
+            DispatchQueue.main.async { [weak self] in self?.onArchivePending?(count) }
+        }
+    }
+
+    private func archive(_ experiment: GPUExperiment, label: String, end: Date, outcome: String? = nil) {
+        guard let archives else { return }
+        archiveWriter.sync { archives.enqueue(experiment, label: label, end: end, outcome: outcome) }
+        flushArchives()
+    }
 
     private var judges: [String: GPULoadJudge] = [:]
     private var lastProbeAt = Date.distantPast
@@ -735,7 +763,17 @@ final class GPUWatcher {
             let latest = Settings.current
             self?.queue.async { self?.apply(settings: latest) }
         }
-        queue.async { [weak self] in self?.configureMode() }
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.archives != nil {
+                let retry = DispatchSource.makeTimerSource(queue: self.queue)
+                retry.schedule(deadline: .now(), repeating: 60, leeway: .seconds(5))
+                retry.setEventHandler { [weak self] in self?.flushArchives() }
+                self.retryTimer = retry
+                retry.resume()
+            }
+            self.configureMode()
+        }
     }
 
     func stop() {
@@ -743,7 +781,10 @@ final class GPUWatcher {
         settingsObserver = nil
         queue.sync { [weak self] in
             self?.stopSampling()
+            self?.retryTimer?.cancel()
+            self?.retryTimer = nil
         }
+        archiveWriter.sync {}
     }
 
     /// 手动刷新 / 从睡眠唤醒：常驻模式下重建连接（旧连接很可能已失效），一次性模式下立即采样。
@@ -789,6 +830,9 @@ final class GPUWatcher {
     private func apply(settings latest: AppSettings) {
         let old = settings
         settings = latest
+        if old.archiveEnabled != latest.archiveEnabled || old.archiveDirectory != latest.archiveDirectory {
+            flushArchives()
+        }
         if !latest.gpuMonitoring || !old.gpuMonitoring {
             stopSampling()
             statuses.removeAll()
@@ -991,15 +1035,16 @@ final class GPUWatcher {
                         journal.tracker.interrupt()
                     } else {
                         if case .ok(_, _, true) = results[host.ssh] { journal.tracker.interrupt() }
-                        let notices = journal.tracker.observe(status.cards, host: host, now: now)
-                        journal.save()
+                        let notices = journal.tracker.observe(status.cards, host: host, now: now,
+                            watchLowUsage: settings.notifyLowUsage, maxGap: 2 * currentInterval + settings.sshTimeout + 5)
                         for notice in notices {
                             events.append(.training(host.label, notice))
-                            if settings.archiveEnabled && notice.outcome != .stalled {
-                                notice.experiment.archive(label: host.label, endedAt: notice.end,
-                                    directory: settings.archiveDirectory, outcome: notice.summary)
+                            if settings.archiveEnabled && !notice.outcome.isWarning {
+                                archive(notice.experiment, label: host.label, end: notice.end,
+                                        outcome: notice.summary + " · " + notice.name)
                             }
                         }
+                        journal.save()
                     }
                     let pending = journal.tracker.pendingCards
                     for i in status.cards.indices {
@@ -1019,7 +1064,7 @@ final class GPUWatcher {
                 } else if status.load == .idle, let experiment = status.experiment {
                     events.append(.experimentFinished(label: host.label, duration: now.timeIntervalSince(experiment.startedAt)))
                     if settings.archiveEnabled {
-                        experiment.archive(label: host.label, endedAt: now, directory: settings.archiveDirectory)
+                        archive(experiment, label: host.label, end: now)
                     }
                     status.experiment = nil
                 }

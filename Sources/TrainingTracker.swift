@@ -2,7 +2,10 @@ import CryptoKit
 import Foundation
 
 struct TrainingNotice {
-    enum Outcome: Equatable { case released, stalled, exited(Int) }
+    enum Outcome: Equatable {
+        case released, stalled, lowUsage, exited(Int), oom(Int), traceback(Int)
+        var isWarning: Bool { self == .stalled || self == .lowUsage }
+    }
     let outcome: Outcome
     let experiment: GPUExperiment
     let end: Date
@@ -11,7 +14,10 @@ struct TrainingNotice {
     var summary: String {
         switch outcome {
         case .released: return L("已释放 GPU，结果未知")
-        case .stalled: return L("进度已停滞 15 分钟")
+        case .stalled: return L("15 分钟未收到进度更新")
+        case .lowUsage: return L("疑似停滞，GPU 已持续低负载 15 分钟")
+        case .oom(let code): return L("内存不足（OOM），退出码 %@", code)
+        case .traceback(let code): return L("Python 报错（Traceback），退出码 %@", code)
         case .exited(0): return L("正常退出")
         case .exited(let code): return L("异常退出，退出码 %@", code)
         }
@@ -27,12 +33,15 @@ struct TrainingTracker: Codable {
         var title: String {
             let indices = cards.values.sorted().map(String.init).joined(separator: ",")
             let prefix = indices.isEmpty ? "" : L("卡 %@ · ", indices)
-            return prefix + (experiment.primaryName ?? L("训练任务"))
+            let pid = experiment.primaryPID.map { " · PID \($0)" } ?? ""
+            return prefix + (experiment.primaryName ?? L("训练任务")) + pid
         }
     }
     private var boot: String?
     private var runs: [String: Run] = [:]
     private var delivered = Set<String>()
+    private var lastFrame: Date?
+    private var quietSince: [String: Date] = [:]
     private var missing: [String: Int] = [:]
     private enum CodingKeys: String, CodingKey { case boot, runs, delivered }
 
@@ -41,26 +50,35 @@ struct TrainingTracker: Codable {
     var pendingCards: Set<String> {
         Set(runs.filter { missing[$0.key] != nil }.flatMap { $0.value.cards.keys })
     }
-    mutating func interrupt() { missing.removeAll() }
+    mutating func interrupt() {
+        missing.removeAll()
+        quietSince.removeAll()
+    }
 
-    mutating func observe(_ cards: [GPUCard], host: GPUHost, now: Date) -> [TrainingNotice] {
+    mutating func observe(_ cards: [GPUCard], host: GPUHost, now: Date, watchLowUsage: Bool = false, maxGap: TimeInterval = .infinity) -> [TrainingNotice] {
         guard let frame = cards.first?.snapshot, cards.allSatisfy({ $0.snapshot?.boot == frame.boot }),
               Set(cards.compactMap(\.uuid)).count == cards.count else { interrupt(); return [] }
         if boot != frame.boot {
             self = TrainingTracker()
             boot = frame.boot
         }
+        if let lastFrame, now < lastFrame || now.timeIntervalSince(lastFrame) > maxGap { interrupt() }
+        lastFrame = now
         var notices: [TrainingNotice] = []
         var seen = Set<String>()
+        var withProgress = Set<String>()
         for signal in frame.signals {
             let key = "run:" + signal.id
             if let end = signal.end {
                 guard delivered.insert(key).inserted else { continue }
                 let run = runs.removeValue(forKey: key) ?? Run(experiment: GPUExperiment(startedAt: signal.start))
-                notices.append(TrainingNotice(outcome: .exited(signal.code), experiment: run.experiment, end: end, name: run.title))
+                let name = run.experiment.primaryPID == nil ? run.title + " · PID \(signal.pid)" : run.title
+                notices.append(TrainingNotice(outcome: signal.outcome, experiment: run.experiment, end: end, name: name))
             } else {
                 seen.insert(key)
                 var run = runs[key] ?? Run(experiment: GPUExperiment(startedAt: signal.start))
+                guard signal.hasProgress else { runs[key] = run; continue }
+                withProgress.insert(key)
                 if signal.stalled && !run.warned {
                     notices.append(TrainingNotice(outcome: .stalled, experiment: run.experiment, end: now, name: run.title))
                 }
@@ -69,6 +87,7 @@ struct TrainingTracker: Codable {
             }
         }
         var totals: [String: Int] = [:]
+        var active = Set<String>()
         for card in cards {
             // Changing the desktop list does not mean a previously tracked mixed process exited.
             for p in card.snapshot?.processes ?? [] {
@@ -79,10 +98,26 @@ struct TrainingTracker: Codable {
                 let key = process.owner.map { "run:" + $0 } ?? "\(pid).\(birth)"
                 seen.insert(key)
                 var run = runs[key] ?? Run(experiment: GPUExperiment(startedAt: now))
+                if card.util > 3 { active.insert(key) }
                 run.cards[uuid] = card.index
                 totals[key, default: 0] += process.memoryMiB
                 run.experiment.observe(memoryMiB: Double(totals[key]!), largest: process)
                 runs[key] = run
+            }
+        }
+        // 整卡利用率无法证明某一进程卡死。仅在所有参与卡都低负载时提示，优先使用真实进度。
+        quietSince = quietSince.filter { totals[$0.key] != nil }
+        for (key, memory) in totals where !withProgress.contains(key) {
+            guard watchLowUsage, memory > 0, !active.contains(key) else {
+                quietSince[key] = nil
+                runs[key]?.warned = false
+                continue
+            }
+            if quietSince[key] == nil { quietSince[key] = now }
+            if let start = quietSince[key], now.timeIntervalSince(start) >= 900,
+               let run = runs[key], !run.warned {
+                notices.append(TrainingNotice(outcome: .lowUsage, experiment: run.experiment, end: now, name: run.title))
+                runs[key]?.warned = true
             }
         }
         let ids = Set(cards.compactMap(\.uuid))

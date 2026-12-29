@@ -39,6 +39,7 @@ struct AppSettings {
 
     // [通知]
     var notifyExperimentDone = true
+    var notifyLowUsage = false
     var notifyHostOffline = true
     var notifyRelay = false
 
@@ -355,6 +356,7 @@ enum Settings {
         [通知]
         # 机器从「运行中」变为「空闲」时提醒你实验跑完了。
         实验结束 = \(onOff(s.notifyExperimentDone))
+        持续低负载 = \(onOff(s.notifyLowUsage))
         # 机器连不上 / 重新连上时提醒。
         机器离线 = \(onOff(s.notifyHostOffline))
         # 正在使用的连接从直连掉到中转时提醒（中转通常更卡）。
@@ -570,6 +572,7 @@ enum Settings {
                 }
             case .notify:
                 switch key {
+                case "持续低负载": flag { s.notifyLowUsage = $0 }
                 case "实验结束": flag { s.notifyExperimentDone = $0 }
                 case "机器离线": flag { s.notifyHostOffline = $0 }
                 case "链路转为中转", "转为中转": flag { s.notifyRelay = $0 }
