@@ -492,6 +492,8 @@ check(GPUProbe.parse("0, A, nan, 1, 100").isEmpty, "reject non-finite values")
 
 // 5090 D 桌面实测基线。使用虚构的卡 ID、进程号和启动标识。
 do {
+    let english = AppLanguage.current == .english
+    let available = english ? "Available" : "可开训"
     let boot = "00000000-0000-4000-8000-000000000001"
     let desktop = """
     GPU-A 1 1273 500 Xorg 1 G - Xorg
@@ -530,13 +532,13 @@ do {
     for i in 0...12 {
         let sample = replay(util: i % 4, used: 2749 + i % 2)
         let verdict = judge.next(cards: sample, previous: i == 0 ? .unknown : .idle, host: host)
-        check(verdict == .idle && GPUHostStatus(host: host, load: verdict, cards: sample).displayLabel == "空闲",
+        check(verdict == .idle && GPUHostStatus(host: host, load: verdict, cards: sample).displayLabel == (english ? "Idle" : "空闲"),
               "5090 D desktop, default thresholds, frame \(i)")
     }
-    check(base[1].idle(on: host) && base[1].availability(host) == "可开训", "3090 Ti desktop remains idle")
+    check(base[1].idle(on: host) && base[1].availability(host) == available, "3090 Ti desktop remains idle")
     let small = replay(tiny, used: 3262)
     check(judge.next(cards: small, previous: .idle, host: host) == .running &&
-          small[0].availability(host) == "使用中" && small[1].availability(host) == "可开训",
+          small[0].availability(host) == (english ? "In use" : "使用中") && small[1].availability(host) == available,
           "512 MiB, zero utilization, immediate per-card busy")
     for i in 1...3 {
         check(judge.next(cards: base, previous: i == 1 ? .running : .unknown, host: host) == (i == 3 ? .idle : .unknown),
@@ -549,7 +551,7 @@ do {
     check(small[0].busy(on: custom) && small[0].workload(custom).computeMiB == 1016 && both[1].idle(on: custom),
           "user can add/remove desktop entries, never ignore C")
     let denied = replay(verified: false)
-    check(denied[0].availability(host) == "无法确认进程" && !denied[0].idle(on: host) &&
+    check(denied[0].availability(host) == (english ? "Processes unavailable" : "无法确认进程") && !denied[0].idle(on: host) &&
           !denied[0].busy(on: host), "incomplete process probe falls back to original thresholds")
     check(replay("GPU-B 1 N/A")[0].snapshot == nil && replay(tiny + "\n" + tiny)[0].snapshot == nil,
           "malformed and duplicate process rows invalidate inventory")
@@ -982,7 +984,8 @@ do {
     for _ in 1...3 { feed(cardData) }
     check(notices.isEmpty && latest.first?.busySince == firstStart, "query failure retains watcher experiment")
     feed(cardData + seal)
-    check(latest.first?.cards.first?.availability(host) == "确认中…", "no premature per-card availability")
+    let confirming = AppLanguage.current == .english ? "Confirming…" : "确认中…"
+    check(latest.first?.cards.first?.availability(host) == confirming, "no premature per-card availability")
     for _ in 1...2 { feed(cardData + seal) }
     check(wait { notices.count == 1 } && notices.first?.experiment.startedAt == firstStart &&
           latest.first?.load == .idle, "watcher confirms release once after recovery")
