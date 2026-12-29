@@ -162,6 +162,9 @@ func runGPUTest() {
                     card.memUsed / 1024,
                     card.memTotal / 1024
                 ))
+                let load = card.workload(host)
+                print("     \(card.availability(host))" + (card.snapshot == nil ? "" :
+                      " · 桌面 \(load.desktopMiB) MiB · 计算 \(load.computeMiB) MiB · 可用 \(card.freeMiB.map(Format.gb) ?? "—") GB"))
             }
         case .offline(let reason):
             print("\(host.label)  [\(cost)ms]  离线 — \(reason)")
@@ -248,7 +251,7 @@ func runWatch(seconds: TimeInterval) {
         }
     }
 
-    let gpu = GPUWatcher()
+    let gpu = GPUWatcher(journalDirectory: nil)
     var previousGPU = ""
     gpu.onUpdate = { statuses in
         let line = statuses.map(describeGPU).joined(separator: "  ")

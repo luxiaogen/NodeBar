@@ -35,11 +35,11 @@ Starting with v1.2, NodeBar follows your system language. Choose English or Simp
 
 ## Training processes and notes
 
-**In the v1.1 source build**, open a GPU host’s submenu to see up to five compute processes ranked by GPU memory, such as `train.py · 7.0 GB · 01:02:03`. Process queries reuse SSH and require `timeout` and `awk` on the host. Restricted `ps` access can limit names and runtimes. Missing details do not affect GPU load detection.
+Open a host and check each GPU’s availability and free memory against your job’s needs. NodeBar reuses SSH to read NVIDIA process types on Linux. Only listed graphics and mixed processes count as desktop apps. Compute processes count even at zero utilization. Unattributed memory still counts toward load. If process data is unavailable, raw usage thresholds apply.
 
-To save one Markdown note per run, enable **Save a note when an experiment ends** under Preferences → Alerts & Log, select an existing folder or Obsidian vault and save. This is off by default. Notes include the host alias, first observed start, confirmed end, elapsed time, peak total GPU memory and the short name of the process with the highest GPU memory use. Write failures only go to the log.
+**Optional calibration** — With no training jobs running, open a GPU host and choose **Calibrate Desktop Memory…**. Review the highest of three desktop readings plus 128 MiB per GPU, select GPUs, apply and save. You can undo the last calibration and edit the desktop list under the threshold controls.
 
-**Completion is inferred per host.** After a busy reading, every GPU must be idle for three consecutive complete samples. Disconnects, missing cards and failed samples reset the count. On shared hosts, check your training logs for the actual outcome.
+**Alerts and notes** — Three consecutive complete samples without a previously observed process confirm GPU release. A disconnect or missing inventory cannot confirm it. Enable Markdown notes in Alerts & Log to save runs to an existing folder or Obsidian vault. For exit codes, progress alerts and jobs shorter than the polling interval, see the [optional launcher](docs/training.md#english).
 
 <details>
 <summary>View menu examples and monitoring diagrams (Chinese)</summary>

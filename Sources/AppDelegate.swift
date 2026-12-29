@@ -109,6 +109,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 guard settings.notifyExperimentDone else { return }
                 let ran = duration.map { L("，共运行约 %@", Format.duration($0)) } ?? ""
                 Notifier.post(title: L("%@ 实验结束", label), body: L("GPU 利用率和显存都已回落到空闲水平%@。", ran))
+            case .training(let label, let notice):
+                guard settings.notifyExperimentDone else { return }
+                let duration = Format.duration(notice.end.timeIntervalSince(notice.experiment.startedAt))
+                Notifier.post(title: "\(label) · \(notice.summary)", body: "\(notice.name) · \(duration)")
             case .hostOffline(let label, let reason):
                 guard settings.notifyHostOffline else { return }
                 Notifier.post(title: L("%@ 连不上了", label), body: reason)

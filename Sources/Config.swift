@@ -372,7 +372,9 @@ enum Settings {
         #                （端口、用户名写在别名里），也可以写 用户@地址。需要能免密登录。
         #   忙碌利用率   GPU 利用率 ≥ 这个值（%）→ 判为「在跑实验」
         #   空闲利用率   GPU 利用率 ≤ 这个值（%）→ 才可能判为「空闲」
-        #   忙碌显存     任意单卡显存 ≥ 这个值（GB）→ 判为「在跑实验」
+        #   桌面进程     按程序名匹配图形和混合进程（逗号分隔），纯计算进程始终算忙
+        #   桌面基线     校准后按 GPU UUID 保存，单位 MiB。进程查询失败时使用原始显存
+        #   忙碌显存     任意单卡扣除桌面后显存 ≥ 这个值（GB）→ 判为「在跑实验」
         #                （训练加载数据时利用率会掉到 0，显存比利用率更可靠）
         #   空闲显存     所有卡各自显存 ≤ 这个值（GB）→ 才可能判为「空闲」
         #   nvidia-smi   远程机器上 nvidia-smi 的位置，一般不用改
@@ -380,6 +382,9 @@ enum Settings {
 
         """
 
+        func baselineText(_ values: [String: Int]) -> String {
+            values.keys.sorted().map { "\($0):\(values[$0]!)" }.joined(separator: ",")
+        }
         for host in s.configuredHosts {
             text += """
 
@@ -390,6 +395,9 @@ enum Settings {
             空闲利用率 = \(num(host.idleThreshold))
             忙碌显存 = \(num(host.vramBusyThreshold / 1024))
             空闲显存 = \(num(host.vramIdleThreshold / 1024))
+            桌面进程 = \(host.desktopNames)
+            桌面基线 = \(baselineText(host.baselines))
+            上次桌面基线 = \(host.previousBaselines.map(baselineText) ?? "-")
             nvidia-smi = \(host.nvidiaSmiCommand)
 
             """
@@ -575,6 +583,21 @@ enum Settings {
                 case "空闲利用率": number(min: 0, max: 100) { hosts[index].idle = $0 }
                 case "忙碌显存": number(min: 0) { hosts[index].vramBusyGb = $0 }
                 case "空闲显存": number(min: 0) { hosts[index].vramIdleGb = $0 }
+                case "桌面进程": hosts[index].desktopNames = value
+                case "桌面基线", "上次桌面基线":
+                    if key == "上次桌面基线", value == "-" { break }
+                    var values: [String: Int] = [:]
+                    for pair in value.split(separator: ",") {
+                        let parts = pair.split(separator: ":")
+                        guard parts.count == 2, parts[0].hasPrefix("GPU-"),
+                              let n = Int32(parts[1]), n >= 0 else {
+                            bad(LocalizedMessage("桌面基线格式无效"))
+                            continue
+                        }
+                        values[String(parts[0])] = Int(n)
+                    }
+                    if key == "桌面基线" { hosts[index].baselines = values }
+                    else { hosts[index].previousBaselines = values }
                 case "nvidia-smi", "nvidiasmi": path { hosts[index].nvidiaSmi = $0 }
                 default: unknownKey()
                 }

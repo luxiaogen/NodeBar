@@ -63,6 +63,9 @@ final class PreferencesModel: ObservableObject {
             let displayName = name.isEmpty ? L("未命名") : name
             if ssh.isEmpty { errors.append(L("机器「%@」没有填写 SSH 目标", displayName)) }
             if !ssh.isEmpty, !seen.insert(ssh).inserted { errors.append(L("SSH 目标「%@」重复", ssh)) }
+            if host.desktopNames.contains(where: { $0.isNewline || "#\"".contains($0) }) {
+                errors.append(L("桌面进程请用逗号分隔，不要使用换行、井号或引号。"))
+            }
             if host.invalidUtilizationRange { errors.append(L("请在「%@」的运行和空闲条件中调低空闲利用率，不能高于运行时的利用率。", name)) }
             if host.invalidMemoryRange { errors.append(L("请在「%@」的运行和空闲条件中调低空闲显存，不能高于运行时的显存。", name)) }
         }
@@ -422,6 +425,7 @@ private struct HostEditor: View {
     @Binding var host: GPUHost
     let taken: Set<String>
     @State private var editingRules = false
+    @State private var calibrating = false
     @State private var advanced = false
 
     var body: some View {
@@ -456,18 +460,33 @@ private struct HostEditor: View {
                 Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 10) {
                     GridRow {
                         Text(L("运行中")).fontWeight(.medium)
-                        Text(L("任一张卡的利用率达到 %@%%，或显存占用达到 %@ GB。",
+                        Text(L("发现计算进程，或利用率达到 %@%%，或扣除桌面后显存达到 %@ GB。",
                                host.busyThreshold.formatted(), (host.vramBusyThreshold / 1024).formatted()))
                     }
                     GridRow {
                         Text(L("实验结束")).fontWeight(.medium)
-                        Text(L("连续 3 次检查，每张卡的利用率都不超过 %@%%，且显存占用都不超过 %@ GB。",
+                        Text(L("连续 3 次确认进程已释放 GPU。无计算进程时，利用率 ≤ %@%% 且扣除桌面后显存 ≤ %@ GB 视为空闲。",
                                host.idleThreshold.formatted(), (host.vramIdleThreshold / 1024).formatted()))
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button(L("校准桌面显存…")) { calibrating = true }
+                        .disabled(host.ssh.isEmpty || host.ssh.hasPrefix("-") || !host.enabled)
+                    if host.previousBaselines != nil {
+                        Button(L("撤销上次校准")) { host.undoCalibration() }
+                    }
+                }
+                .sheet(isPresented: $calibrating) { CalibrationSheet(host: $host) }
                 DisclosureGroup(L("调整运行和空闲条件"), isExpanded: $editingRules) {
                     thresholds.padding(.top, 8)
+                    HStack {
+                        Text(L("桌面进程"))
+                        Spacer()
+                        Button(L("恢复默认名单")) { host.desktopNames = GPUHost.defaultDesktopNames }
+                    }
+                    TextField(L("桌面进程"), text: $host.desktopNames, axis: .vertical).lineLimit(2...5)
+                    Text(L("按程序名匹配，用逗号分隔。只扣除名单内的图形和混合进程，纯计算进程始终计入。")).preferenceNote()
                 }
                 DisclosureGroup(L("高级设置"), isExpanded: $advanced) {
                     HStack {
@@ -745,7 +764,7 @@ private struct NotifyPane: View {
     var body: some View {
         Form {
             Section {
-                toggle(L("实验结束"), L("从运行中转为空闲时提醒，附本次运行时长。"), $settings.notifyExperimentDone)
+                toggle(L("实验结束"), L("GPU 占用结束时提醒。使用启动脚本还可报告退出码和进度停滞。"), $settings.notifyExperimentDone)
                 toggle(L("机器离线或恢复连接"), L("连续两轮连接失败后提醒，恢复时再次通知。"), $settings.notifyHostOffline)
                 toggle(L("直连转为中转"), L("仅在连接活跃时提醒。中转可能增加延迟。"), $settings.notifyRelay)
             } header: { PaneHeading(title: L("通知")) }
@@ -756,7 +775,7 @@ private struct NotifyPane: View {
                     PathRow(title: L("归档目录"), path: $settings.archiveDirectory, chooseDirectory: true)
                 }
             } header: { PaneHeading(title: L("实验记录")) } footer: {
-                Text(L("连续 3 次空闲后，将主机显示名和进程短名写入 Markdown 笔记。可选用 Obsidian 文件夹。关闭通知不影响归档。"))
+                Text(L("确认任务结束后，将主机显示名和进程短名写入 Markdown 笔记。可选用 Obsidian 文件夹。关闭通知不影响归档。"))
                     .preferenceNote()
             }
 

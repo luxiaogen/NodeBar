@@ -490,6 +490,132 @@ for count in [1, 2, 8] {
 check(GPUProbe.parse("0, A, 1, 10, 100\n1, B, N/A, 10, 100").isEmpty, "reject mixed valid and invalid rows")
 check(GPUProbe.parse("0, A, nan, 1, 100").isEmpty, "reject non-finite values")
 
+// 5090 D 桌面实测基线。使用虚构的卡 ID、进程号和启动标识。
+do {
+    let boot = "00000000-0000-4000-8000-000000000001"
+    let desktop = """
+    GPU-A 1 1273 500 Xorg 1 G - Xorg
+    GPU-A 2 504 500 gnome-remote-desktop-daemon 2 C+G - gnome-remote-desktop-daemon
+    GPU-A 3 78 500 gnome-shell 3 G - gnome-shell
+    GPU-A 4 299 500 ghostty 4 G - ghostty
+    GPU-A 5 258 500 code 5 G - code
+    GPU-A 6 40 500 baidunetdisk 6 G - baidunetdisk
+    GPU-A 7 21 500 sunloginclient 7 G - sunloginclient
+    GPU-A 8 6 500 sunloginclient 8 G - sunloginclient
+    GPU-A 9 22 500 sunloginclient 9 G - sunloginclient
+    GPU-A 10 12 500 firefox 10 G - firefox
+    GPU-A 11 50 500 nautilus 11 G - nautilus
+    """
+    let tiny = "GPU-A 42 512 3 train.py 111 C - python"
+    let other = "GPU-B 43 850 5 eval.py 112 C+G - python"
+    func replay(_ extra: String = "", util: Int = 0, used: Int = 2750, verified: Bool = true) -> [GPUCard] {
+        let frame = """
+        0, GPU-A, Enabled, \(32101-used), NVIDIA GeForce RTX 5090 D, \(util), \(used), 32607
+        1, GPU-B, Enabled, 23373, NVIDIA GeForce RTX 3090 Ti, 0, 716, 24564
+        @processes
+        \(desktop)
+        GPU-B 14 542 45 Xorg 14 G - Xorg
+        \(extra)
+        @card GPU-A
+        @card GPU-B
+        \(verified ? "@verified " + boot : "")
+        """
+        guard case .ok(let cards, _, _) = GPUProbe.sample(frame) else { fatalError("bad fixture") }
+        return cards
+    }
+    let base = replay()
+    let load = base[0].workload(host)
+    check(load.desktopMiB == 2563 && load.computeMiB == 0 && load.effectiveMiB == 187, "desktop G and known C+G only")
+    var judge = GPULoadJudge()
+    for i in 0...12 {
+        let sample = replay(util: i % 4, used: 2749 + i % 2)
+        let verdict = judge.next(cards: sample, previous: i == 0 ? .unknown : .idle, host: host)
+        check(verdict == .idle && GPUHostStatus(host: host, load: verdict, cards: sample).displayLabel == "空闲",
+              "5090 D desktop, default thresholds, frame \(i)")
+    }
+    check(base[1].idle(on: host) && base[1].availability(host) == "可开训", "3090 Ti desktop remains idle")
+    let small = replay(tiny, used: 3262)
+    check(judge.next(cards: small, previous: .idle, host: host) == .running &&
+          small[0].availability(host) == "使用中" && small[1].availability(host) == "可开训",
+          "512 MiB, zero utilization, immediate per-card busy")
+    for i in 1...3 {
+        check(judge.next(cards: base, previous: i == 1 ? .running : .unknown, host: host) == (i == 3 ? .idle : .unknown),
+              "three complete desktop frames after compute \(i)")
+    }
+    let both = replay(tiny + "\n" + other)
+    check(both[1].workload(host).computeMiB == 850 && both[1].busy(on: host), "unlisted C+G remains compute")
+    var custom = host
+    custom.desktopNames = "python"
+    check(small[0].busy(on: custom) && small[0].workload(custom).computeMiB == 1016 && both[1].idle(on: custom),
+          "user can add/remove desktop entries, never ignore C")
+    let denied = replay(verified: false)
+    check(denied[0].availability(host) == "无法确认进程" && !denied[0].idle(on: host) &&
+          !denied[0].busy(on: host), "incomplete process probe falls back to original thresholds")
+    check(replay("GPU-B 1 N/A")[0].snapshot == nil && replay(tiny + "\n" + tiny)[0].snapshot == nil,
+          "malformed and duplicate process rows invalidate inventory")
+    var calibration = DesktopCalibration()
+    check(!calibration.add(small, host: host) && !calibration.add(denied, host: host), "calibration refuses active and incomplete samples")
+    var higher = base
+    higher[0].snapshot?.processes[0].memoryMiB += 50
+    higher[0].memUsed += 50
+    check(calibration.add(base, host: host) && calibration.add(higher, host: host) && calibration.add(base, host: host)
+          && calibration.peaks == ["GPU-A": 2613, "GPU-B": 542], "independent three-frame desktop peaks")
+    custom = host
+    custom.baselines = ["GPU-B": 700]
+    custom.calibrate(["GPU-A": calibration.peaks["GPU-A"]! + DesktopCalibration.margin])
+    check(custom.baselines == ["GPU-A": 2741, "GPU-B": 700] && small[0].workload(custom).effectiveMiB >= 512,
+          "apply selected card only, never mask a small process")
+    var config = AppSettings()
+    config.configuredHosts = [custom]
+    let (restored, issues) = Settings.parse(Settings.render(config))
+    var saved = restored.hosts[0]
+    check(issues.isEmpty && saved.baselines == custom.baselines && saved.desktopSet == host.desktopSet, "calibration persists")
+    saved.undoCalibration()
+    check(saved.baselines == ["GPU-B": 700] && saved.previousBaselines == nil, "undo calibration after restart")
+    let now = Date(timeIntervalSince1970: 1000)
+    var journal = TrainingJournal(directory: home, target: host.ssh)
+    func tick(_ cards: [GPUCard]) -> [TrainingNotice] {
+        journal.tracker.observe(cards, host: host, now: now)
+    }
+    check(tick(both).isEmpty && journal.tracker.activeCount == 2, "track concurrent jobs separately")
+    let remaining = replay(other)
+    check(tick(remaining).isEmpty && tick(remaining).isEmpty && tick(denied).isEmpty, "failed query breaks absence streak")
+    check(tick(remaining).isEmpty && tick(remaining).isEmpty && journal.tracker.pendingCards == ["GPU-A"],
+          "only the released card awaits confirmation")
+    journal.save()
+    journal = TrainingJournal(directory: home, target: host.ssh)
+    check(journal.tracker.activeCount == 2 && journal.tracker.earliest?.startedAt == now && tick(remaining).isEmpty,
+          "restart recovers active tasks but discards unconfirmed frames")
+    journal.tracker.interrupt()
+    check(tick(remaining).isEmpty && tick(remaining).isEmpty, "disconnect resets streak")
+    let done = tick(remaining)
+    check(done.count == 1 && done[0].outcome == .released && done[0].name.contains("train.py") &&
+          journal.tracker.activeCount == 1 && tick(remaining).isEmpty, "first job releases while another keeps running")
+    let shared = replay(tiny + "\nGPU-B 42 700 3 train.py 111 C - python")
+    var sharedTracker = TrainingTracker()
+    _ = sharedTracker.observe(shared, host: host, now: now)
+    check(sharedTracker.activeCount == 1, "one job across two cards")
+    for _ in 1...4 { check(sharedTracker.observe([base[0]], host: host, now: now).isEmpty, "missing card never finishes job") }
+    let reused = replay(tiny.replacingOccurrences(of: "111", with: "112"))
+    for _ in 1...2 { _ = sharedTracker.observe(reused, host: host, now: now) }
+    let old = sharedTracker.observe(reused, host: host, now: now)
+    check(old.count == 1 && sharedTracker.activeCount == 1 && old[0].name.contains("0,1"), "PID reuse and cross-card deduplication")
+    var wrapped = TrainingTracker()
+    func runFrame(_ record: String, active: Bool = true) -> [TrainingNotice] {
+        let worker = active ? "\n" + tiny.replacingOccurrences(of: " C - ", with: " C 100.200 ") : ""
+        return wrapped.observe(replay("@run 100 200 100 \(record)" + worker), host: host, now: now)
+    }
+    check(runFrame("0 0 0 2000").isEmpty && wrapped.activeCount == 1, "zero GPU utilization without heartbeat is not a stall")
+    check(runFrame("0 0 100 1000").first?.outcome == .stalled && runFrame("0 0 100 1001").isEmpty, "stall warns once")
+    check(runFrame("0 0 1002 1002").isEmpty && runFrame("0 0 1002 1902").first?.outcome == .stalled, "progress rearms stall alert")
+    check(runFrame("1903 137 1002 1904", active: false).first?.outcome == .exited(137) && wrapped.activeCount == 0,
+          "exit code reports failure once")
+    wrapped = try JSONDecoder().decode(TrainingTracker.self, from: JSONEncoder().encode(wrapped))
+    check(runFrame("1903 137 1002 1905", active: false).isEmpty, "no duplicate exit after restart")
+    let brief = wrapped.observe(replay("@run 101 300 200 205 0 0 210"), host: host, now: now)
+    check(brief.first?.outcome == .exited(0), "explicit completion survives jobs between polls")
+}
+
 let processRows = """
 42 3072 3723 train.py
 72 1024 - python3
@@ -625,6 +751,58 @@ try fm.removeItem(atPath: home + "/deny")
 let missingGPU = GPUHost(label: "Demo", ssh: "demo", nvidiaSmi: "~/does-not-exist")
 check(Shell.run("/bin/sh", ["-c", GPUProbe.sampleCommand(host: missingGPU)]).status == 127,
       "optional process query cannot mask the primary query failure")
+do {
+    let boot = "00000000-0000-4000-8000-000000000001"
+    let proc = home + "/proc/"
+    let runs = home + "/.local/state/nodebar/runs/"
+    try fm.createDirectory(atPath: proc + "sys/kernel/random", withIntermediateDirectories: true)
+    try fm.createDirectory(atPath: runs, withIntermediateDirectories: true)
+    write(boot + "\n", proc + "sys/kernel/random/boot_id")
+    write("99 456 100 0 0 0\n", runs + boot + ".99.456.run")
+    for pid in [1, 42, 99] {
+        try fm.createDirectory(atPath: proc + "\(pid)", withIntermediateDirectories: true)
+        write("\(pid) (demo task) S \(pid == 42 ? 99 : 1) " + String(repeating: "0 ", count: 17) +
+              "\(pid == 99 ? 456 : 123)\n", proc + "\(pid)/stat")
+    }
+    let xmlGPU = GPUHost(label: "Demo", ssh: "demo", nvidiaSmi: "~/xml-smi")
+    executable(home + "/xml-smi", """
+    #!/bin/sh
+    case "$1" in
+      --query-gpu=*) echo '0, GPU-A, Enabled, 12500, Demo, 0, 2000, 16000' ;;
+      -q) cat <<'XML'
+    <gpu id="0">
+    <uuid>GPU-A</uuid>
+    <processes>
+    <process_info>
+    <pid>1</pid>
+    <type>G</type>
+    <process_name>/opt/code --secret=private</process_name>
+    <used_memory>1200 MiB</used_memory>
+    </process_info>
+    <process_info>
+    <pid>42</pid>
+    <type>C</type>
+    <process_name>/opt/python</process_name>
+    <used_memory>512 MiB</used_memory>
+    </process_info>
+    </processes>
+    </gpu>
+    XML
+    ;;
+    esac
+    """)
+    let script = "export PATH=\"$HOME:$PATH\"\n" + GPUProbe.sampleCommand(host: xmlGPU)
+        .replacingOccurrences(of: "/proc/", with: proc)
+    let output = Shell.run("/bin/sh", ["-c", script])
+    guard case .ok(let cards, _, _) = GPUProbe.sample(output.out) else { fatalError("XML probe failed") }
+    let sample = cards[0].workload(host)
+    check(output.ok && !output.out.contains("secret") && sample.desktopMiB == 1200 &&
+          sample.jobs.first?.name == "train.py" && sample.jobs.first?.owner == "99.456",
+          "actual XML shell protocol, sanitized names, PID ancestry, launcher identity")
+    try fm.removeItem(atPath: proc + "42/stat")
+    let raced = Shell.run("/bin/sh", ["-c", script])
+    check(raced.ok && !raced.out.contains("@verified"), "vanishing PID cannot complete a query")
+}
 let streamSSH = home + "/stream-ssh"
 executable(streamSSH, """
 #!/bin/sh
@@ -771,6 +949,45 @@ sample("idle", .idle, 4)
 sample("idle", .idle, 4)
 watcher.stop()
 check(!fm.fileExists(atPath: settings.archiveDirectory) && notes().count == 2, "missing directory does not create files or repeat events")
+do {
+    let cardData = """
+    0, GPU-A, Enabled, 27500, Demo, 0, 2750, 32607
+    @processes
+    GPU-A 1 2500 12 Xorg 111 G - Xorg
+    """
+    let seal = "\n@card GPU-A\n@verified 00000000-0000-4000-8000-000000000002\n"
+    let running = cardData + "\nGPU-A 42 512 3 train.py 222 C - python" + seal
+    executable(settings.sshPath, "#!/bin/sh\ncat \"$HOME/frame\"")
+    write(running, home + "/frame")
+    settings.archiveEnabled = false
+    Settings.save(settings)
+    watcher = GPUWatcher()
+    latest = []
+    var notices: [TrainingNotice] = []
+    watcher.onEvent = { if case let .training(_, notice) = $0 { notices.append(notice) } }
+    watcher.onUpdate = { latest = $0; updates += 1 }
+    watcher.start()
+    check(wait { latest.first?.busySince != nil }, "watcher starts per-process experiment")
+    let firstStart = latest.first?.busySince
+    settings.configuredHosts[0].vramIdleGb = 2.6
+    Settings.save(settings)
+    check(wait { latest.first?.host.vramIdleGb == 2.6 && latest.first?.load == .running }
+          && latest.first?.busySince == firstStart, "threshold hot reload preserves experiment start")
+    func feed(_ data: String) {
+        let before = updates
+        write(data, home + "/frame")
+        watcher.probeNow()
+        precondition(wait { updates > before })
+    }
+    for _ in 1...3 { feed(cardData) }
+    check(notices.isEmpty && latest.first?.busySince == firstStart, "query failure retains watcher experiment")
+    feed(cardData + seal)
+    check(latest.first?.cards.first?.availability(host) == "确认中…", "no premature per-card availability")
+    for _ in 1...2 { feed(cardData + seal) }
+    check(wait { notices.count == 1 } && notices.first?.experiment.startedAt == firstStart &&
+          latest.first?.load == .idle, "watcher confirms release once after recovery")
+    watcher.stop()
+}
 let cli = settings.tailscaleCLI!
 let monitor = LinkMonitor()
 var snapshot = Snapshot()

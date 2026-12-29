@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Optional Linux launcher. Only numeric run metadata is shared with NodeBar."""
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def main(args):
+    heartbeat = args[:1] == ["--heartbeat"]
+    if heartbeat:
+        args = args[1:]
+    if not args:
+        sys.exit("usage: nodebar-run [--heartbeat] COMMAND [ARGS...]")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    ticks = Path("/proc/self/stat").read_text().rsplit(") ", 1)[1].split()[19]
+    root = Path.home() / ".local/state/nodebar/runs"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    pid = os.getpid()
+    path = root / f"{boot}.{pid}.{ticks}.run"
+    beat = path.with_suffix(".beat")
+    start = int(time.time())
+    for old in root.glob("*.run"):
+        if old.stat().st_mtime < start - 7 * 86400:
+            old.unlink(missing_ok=True)
+            old.with_suffix(".beat").unlink(missing_ok=True)
+
+    def record(end=0, code=0):
+        progress = int(beat.stat().st_mtime) if heartbeat and beat.exists() else 0
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(f"{pid} {ticks} {start} {end} {code} {progress}\n")
+        tmp.replace(path)
+
+    env = os.environ.copy()
+    if heartbeat:
+        beat.touch()
+        env["NODEBAR_HEARTBEAT"] = str(beat)
+    record()
+    try:
+        child = subprocess.Popen(args, env=env)
+    except OSError as exc:
+        print(exc, file=sys.stderr)
+        record(int(time.time()), 127)
+        return 127
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda signum, frame: child.send_signal(signum))
+    while True:
+        try:
+            result = child.wait(timeout=10)
+            break
+        except subprocess.TimeoutExpired:
+            record()
+    code = result if result >= 0 else 128 - result
+    record(int(time.time()), code)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

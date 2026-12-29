@@ -211,6 +211,13 @@ extension AppDelegate {
                     card.index, card.name as NSString, card.util,
                     Format.gb(card.memUsed) as NSString, Format.gb(card.memTotal) as NSString
                 )))
+                var detail = card.availability(host)
+                if let free = card.freeMiB { detail += L(" · 可用 %@ GB", Format.gb(free)) }
+                if card.snapshot != nil {
+                    let load = card.workload(host)
+                    detail += L(" · 桌面 %@ MiB · 计算 %@ MiB", load.desktopMiB, load.computeMiB)
+                }
+                sub.addItem(Self.detailItem(detail))
             }
             if let since = status.busySince {
                 sub.addItem(Self.detailItem(L("本轮已运行 %@", Format.duration(Date().timeIntervalSince(since)))))
@@ -220,7 +227,8 @@ extension AppDelegate {
                 sub.addItem(.separator())
                 sub.addItem(Self.sectionHeader(L("活跃进程 · 显存 · 已运行")))
                 for process in status.processes.prefix(5) {
-                    sub.addItem(Self.detailItem(process.menuLine))
+                    let prefix = process.cardIndex.map { L("卡 %@ · ", $0) } ?? ""
+                    sub.addItem(Self.detailItem(prefix + process.menuLine))
                 }
                 if status.processes.count > 5 {
                     sub.addItem(Self.detailItem(L("另有 %@ 个进程", status.processes.count - 5)))
@@ -232,8 +240,8 @@ extension AppDelegate {
         sub.addItem(actionItem(L("复制 SSH 命令"), #selector(copyText(_:)), symbol: "doc.on.doc", object: "ssh \(host.ssh)"))
         sub.addItem(actionItem(L("刷新 GPU"), #selector(refreshGPU), symbol: "arrow.clockwise"))
         sub.addItem(.separator())
-        sub.addItem(Self.detailItem(L("运行：任一卡 ≥%@%% 或显存 ≥%@ GB", Int(host.busyThreshold), Format.gb(host.vramBusyThreshold))))
-        sub.addItem(Self.detailItem(L("空闲：每张卡 ≤%@%% 且显存 ≤%@ GB", Int(host.idleThreshold), Format.gb(host.vramIdleThreshold))))
+        sub.addItem(Self.detailItem(L("运行：有计算进程、利用率 ≥%@%% 或非桌面显存 ≥%@ GB", Int(host.busyThreshold), Format.gb(host.vramBusyThreshold))))
+        sub.addItem(Self.detailItem(L("空闲：无计算进程、利用率 ≤%@%% 且非桌面显存 ≤%@ GB", Int(host.idleThreshold), Format.gb(host.vramIdleThreshold))))
         if let date = status.updatedAt, status.load != .offline, status.load != .failed {
             sub.addItem(Self.detailItem(L("更新于 %@", Format.ago(date))))
         }

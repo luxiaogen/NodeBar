@@ -22,6 +22,9 @@ struct GPUHost: Codable, Identifiable {
     /// 远端 nvidia-smi 路径；nil 表示直接用 `nvidia-smi`。
     var nvidiaSmi: String?
     var enabled: Bool = true
+    var desktopNames = GPUHost.defaultDesktopNames
+    var baselines: [String: Int] = [:]
+    var previousBaselines: [String: Int]?
 
     init(label: String, ssh: String, busy: Double? = nil, idle: Double? = nil,
          vramBusyGb: Double? = nil, vramIdleGb: Double? = nil, nvidiaSmi: String? = nil) {
@@ -56,6 +59,21 @@ struct GPUCard {
     var memUsed: Double
     /// 总显存（MiB）。
     var memTotal: Double
+    var uuid: String?
+    var freeMiB: Double?
+    // nil 表示进程证据不完整，不能当作无人占用。
+    var snapshot: ComputeSnapshot?
+    var confirmingRelease = false
+
+    func busy(on host: GPUHost) -> Bool {
+        let load = workload(host)
+        return !load.jobs.isEmpty || util >= host.busyThreshold || load.effectiveMiB >= host.vramBusyThreshold
+    }
+
+    func idle(on host: GPUHost) -> Bool {
+        let load = workload(host)
+        return load.jobs.isEmpty && util <= host.idleThreshold && load.effectiveMiB <= host.vramIdleThreshold
+    }
 }
 
 /// 由采样序列推断出的机器状态。
@@ -106,19 +124,19 @@ struct GPUHostStatus {
     }
 
     private var aboveIdle: GPUCard? {
-        cards.first { $0.util > host.idleThreshold || $0.memUsed > host.vramIdleThreshold }
+        cards.first { !$0.idle(on: host) }
     }
 
     var loadHint: String? {
         guard load == .unknown || (load == .idle && aboveIdle != nil) else { return nil }
         if cards.isEmpty { return L("正在获取 GPU 数据…") }
         if let card = aboveIdle {
-            if card.memUsed > host.vramIdleThreshold {
-                return L("显存 %@ GB，高于空闲上限 %@ GB。", Format.gb(card.memUsed), Format.gb(host.vramIdleThreshold))
+            if card.workload(host).effectiveMiB > host.vramIdleThreshold {
+                return L("显存 %@ GB，高于空闲上限 %@ GB。", Format.gb(card.workload(host).effectiveMiB), Format.gb(host.vramIdleThreshold))
             }
             return L("利用率 %@%%，高于空闲上限 %@%%。", Int(card.util.rounded()), Int(host.idleThreshold))
         }
-        return L("所有卡连续 3 次空闲后确认。")
+        return L("正在核对进程和 GPU 读数。")
     }
 
     /// 多卡取峰值作为该机器的负载代表。
@@ -168,29 +186,112 @@ enum GPUProbe {
     // 在远端只提取短名和时长。完整命令行（可能含凭据）不经过 SSH 返回。
     // ps 不可用时保留 nvidia-smi 的程序名。PID 仅允许十进制数字。
     private static let processQuery = #"""
-    "$1" --query-compute-apps=pid,used_gpu_memory,process_name --format=csv,noheader,nounits |
+    if ! rows=$("$1" -q -x); then
+        rows=$("$1" --query-compute-apps=pid,used_gpu_memory,process_name --format=csv,noheader,nounits) || exit 1
+    fi
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    now=$(date +%s)
+    {
+        for file in "$HOME/.local/state/nodebar/runs/$boot".*.run; do
+            [ -f "$file" ] || continue
+            read -r record < "$file" || continue
+            printf '@run %s %s\n' "$record" "$now"
+        done
+        printf '%s\n' "$rows"
+    } |
     awk -F ' *, *' '
     function shortname(path) { sub(/^.*\//, "", path); return path }
-    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $2 > 0 {
-        pid = $1
+    function proc(pid,    path,line) {
+        path = "/proc/" pid "/stat"
+        if ((getline line < path) <= 0) { close(path); return 0 }
+        close(path)
+        sub(/^.*\) /, "", line)
+        split(line, fields, " ")
+        parent = fields[2]
+        return fields[20]
+    }
+    /^@run / {
+        split($0, r, " ")
+        if ($0 !~ /^@run [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+$/) next
+        if (r[5] != 0 && r[5] + 604800 < r[8]) next
+        if (r[5] == 0) {
+            if (proc(r[2]) != r[3]) next
+            launcher[r[2]] = r[3]
+            tracked = 1
+        }
+        print $0
+        next
+    }
+    function value(s) { sub(/^[^>]*>/, "", s); sub(/<.*/, "", s); return s }
+    /<gpu id=/ { gpu = ""; next }
+    /<uuid>/ { gpu = value($0); next }
+    /<processes><\/processes>/ { print "@card", gpu; next }
+    /<processes>/ { list = 1; next }
+    /<\/processes>/ {
+        if (!list || inProcess || gpu == "") exit 1
+        print "@card", gpu
+        list = 0
+        next
+    }
+    /<process_info>/ {
+        if (!list || inProcess) exit 1
+        inProcess = 1
+        pid = mem = type = exe = ""
+        next
+    }
+    /<pid>/ { pid = value($0); next }
+    /<type>/ { type = value($0); next }
+    /<process_name>/ { exe = value($0); sub(/ .*/, "", exe); next }
+    /<used_memory>/ { mem = value($0); sub(/ MiB$/, "", mem); next }
+    !/<\/process_info>/ {
+        if (list && !inProcess && $0 !~ /^[[:space:]]*$/) exit 1
+        if (NF != 3 || $1 !~ /^[0-9]+$/) next
+        gpu = ""; pid = $1; mem = $2; exe = $3
+    }
+    {
+        if (pid !~ /^[0-9]+$/ || mem !~ /^[0-9]+$/ || exe == "" || exe ~ /^\[/) exit 1
+        if (gpu != "" && (!inProcess || type !~ /^(G|C|C\+G)$/)) exit 1
+        inProcess = 0
         if (!(pid in name)) {
-            name[pid] = shortname($3)
+            name[pid] = shortname(exe)
             age[pid] = "-"
             cmd = "ps -ww -p " pid " -o etimes=,args="
-            if ((cmd | getline line) > 0) {
-                n = split(line, arg, " ")
-                if (arg[1] ~ /^[0-9]+$/) age[pid] = arg[1]
-                if (shortname(arg[2]) ~ /^python[0-9.]*$/) {
-                    i = 3
-                    while (i <= n && arg[i] ~ /^-[uOBEsS]+$/) i++
-                    if (arg[i] == "-m" && arg[i+1] ~ /^[a-zA-Z0-9_.]+$/) name[pid] = arg[i+1]
-                    else if (arg[i] !~ /^-/ && arg[i] ~ /\.py$/) name[pid] = shortname(arg[i])
+            if (type != "G") {
+                if ((cmd | getline line) > 0) {
+                    n = split(line, arg, " ")
+                    if (arg[1] ~ /^[0-9]+$/) age[pid] = arg[1]
+                    if (shortname(arg[2]) ~ /^python[0-9.]*$/) {
+                        i = 3
+                        while (i <= n && arg[i] ~ /^-[uOBEsS]+$/) i++
+                        if (arg[i] == "-m" && arg[i+1] ~ /^[a-zA-Z0-9_.]+$/) name[pid] = arg[i+1]
+                        else if (arg[i] !~ /^-/ && arg[i] ~ /\.py$/) name[pid] = shortname(arg[i])
+                    }
+                }
+                close(cmd)
+            }
+        }
+        if (name[pid] !~ /^[[:alnum:]_.+-]+$/) name[pid] = "compute"
+        if (gpu == "") { print pid, mem, age[pid], name[pid]; next }
+        ticks = proc(pid)
+        if (!ticks) exit 1
+        owner = "-"
+        if (tracked) {
+            for (depth = 0; parent > 1 && depth < 32; depth++) {
+                ancestor = parent
+                birth = proc(ancestor)
+                if (!birth) break
+                if (ancestor in launcher && launcher[ancestor] == birth) {
+                    owner = ancestor "." birth
+                    break
                 }
             }
-            close(cmd)
         }
-        if (name[pid] ~ /^[[:alnum:]_.+-]+$/) print pid, $2, age[pid], name[pid]
-    }'
+        binary = shortname(exe)
+        if (binary !~ /^[[:alnum:]_.+-]+$/) binary = "compute"
+        print gpu, pid, mem, age[pid], name[pid], ticks, type, owner, binary
+    }' || exit 1
+    [ -n "$boot" ] || exit 1
+    echo "@verified $boot"
     """#
 
     static func sampleCommand(host: GPUHost) -> String {
@@ -198,7 +299,7 @@ enum GPUProbe {
         let smi = path.hasPrefix("~/")
             ? "\"$HOME\"/" + Format.shellQuote(String(path.dropFirst(2))) : Format.shellQuote(path)
         return """
-        \(smi) --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits || exit $?
+        \(smi) --query-gpu=index,uuid,display_active,memory.free,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits || exit $?
         echo '@processes'
         timeout -k 1 1 sh -c \(Format.shellQuote(processQuery)) sh \(smi) 2>/dev/null || :
         """
@@ -206,8 +307,19 @@ enum GPUProbe {
 
     static func sample(_ text: String, newWindow: Bool = false) -> GPUProbeResult {
         let parts = text.components(separatedBy: "\n@processes")
-        let cards = parse(parts[0])
+        var cards = parse(parts[0])
         guard !cards.isEmpty else { return .failure(LocalizedMessage("nvidia-smi 未返回可用数据")) }
+        if cards.contains(where: { $0.uuid != nil }) {
+            guard Set(cards.compactMap(\.uuid)).count == cards.count else {
+                return .failure(LocalizedMessage("GPU 数据不完整或卡号重复"))
+            }
+            if parts.count == 2, let snapshots = ComputeSnapshot.parse(parts[1], cards: cards) {
+                for i in cards.indices { cards[i].snapshot = snapshots[i] }
+            }
+            let jobs = cards.flatMap { $0.snapshot?.processes ?? [] }
+                .filter { $0.type != "G" }.sorted { $0.memoryMiB > $1.memoryMiB }
+            return .ok(cards, processes: jobs, newWindow: newWindow)
+        }
         let processes = parts.count == 2 ? GPUProcess.parse(parts[1]) : []
         return .ok(cards, processes: processes, newWindow: newWindow)
     }
@@ -263,7 +375,7 @@ enum GPUProbe {
         return sample(result.out)
     }
 
-    /// 解析 `index, name, utilization.gpu, memory.used, memory.total`。
+    /// 支持旧版五列和带 UUID、显示状态、可用显存的新版采样。
     /// 卡名理论上可能含逗号，因此从右侧定位数值字段，中间部分整体作为名称。
     static func parse(_ text: String) -> [GPUCard] {
         var cards: [GPUCard] = []
@@ -277,8 +389,14 @@ enum GPUProbe {
                   let memUsed = Double(parts[parts.count - 2]), memUsed >= 0,
                   let memTotal = Double(parts[parts.count - 1]), memTotal.isFinite, memTotal > 0, memUsed <= memTotal
             else { return [] }
-            let name = parts[1..<(parts.count - 3)].joined(separator: ", ")
-            cards.append(GPUCard(index: index, name: name, util: util, memUsed: memUsed, memTotal: memTotal))
+            let extended = parts.count >= 8 && parts[1].hasPrefix("GPU-")
+            let name = parts[(extended ? 4 : 1)..<(parts.count - 3)].joined(separator: ", ")
+            var card = GPUCard(index: index, name: name, util: util, memUsed: memUsed, memTotal: memTotal)
+            if extended {
+                card.uuid = parts[1]
+                if let free = Double(parts[3]), (0...memTotal).contains(free) { card.freeMiB = free }
+            }
+            cards.append(card)
         }
         return cards
     }
@@ -286,7 +404,7 @@ enum GPUProbe {
 
 // MARK: - 判定（滞回 + 滑动窗口）
 
-/// 判定的核心问题：**这台机器上还有没有实验**。用两个信号，各有短板：
+/// 已识别的计算进程立即算忙。其他情况再检查利用率和扣除桌面后的显存。
 ///
 /// - **GPU 利用率**：反映「此刻在不在算」。但训练的数据加载、评估、checkpoint 阶段
 ///   都会让它掉到 0，单看它会误报「实验结束」。
@@ -320,8 +438,8 @@ struct GPULoadJudge {
         }
         let firstSample = expectedCards.isEmpty
         expectedCards = indices
-        let busy = cards.contains { $0.util >= host.busyThreshold || $0.memUsed >= host.vramBusyThreshold }
-        let idle = cards.allSatisfy { $0.util <= host.idleThreshold && $0.memUsed <= host.vramIdleThreshold }
+        let busy = cards.contains { $0.busy(on: host) }
+        let idle = cards.allSatisfy { $0.idle(on: host) }
 
         window.append(Sample(busy: busy, idle: idle))
         if window.count > windowSize { window.removeFirst() }
@@ -569,6 +687,7 @@ final class GPUStream {
 enum GPUEvent {
     /// 运行中 → 确认空闲。附带本轮实验的持续时间（若已知）。
     case experimentFinished(label: String, duration: TimeInterval?)
+    case training(String, TrainingNotice)
     case hostOffline(label: String, reason: String)
     case hostBackOnline(label: String)
 }
@@ -590,6 +709,10 @@ final class GPUWatcher {
 
     private var settings = Settings.current
     private var statuses: [GPUHostStatus] = []
+    private var journals: [String: TrainingJournal] = [:]
+    private let journalDirectory: String?
+    init(journalDirectory: String? = Settings.directory) { self.journalDirectory = journalDirectory }
+
     private var judges: [String: GPULoadJudge] = [:]
     private var lastProbeAt = Date.distantPast
     private var allIdleSince: Date?
@@ -660,7 +783,7 @@ final class GPUWatcher {
     }
 
     private static func signature(_ host: GPUHost) -> String {
-        "\(host.label)|\(host.ssh)|\(host.busyThreshold)|\(host.idleThreshold)|\(host.vramBusyThreshold)|\(host.vramIdleThreshold)|\(host.nvidiaSmiCommand)"
+        "\(host.label)|\(host.ssh)|\(host.busyThreshold)|\(host.idleThreshold)|\(host.vramBusyThreshold)|\(host.vramIdleThreshold)|\(host.nvidiaSmiCommand)|\(host.desktopNames)|\(host.baselines.sorted { $0.key < $1.key })"
     }
 
     private func apply(settings latest: AppSettings) {
@@ -670,6 +793,7 @@ final class GPUWatcher {
             stopSampling()
             statuses.removeAll()
             judges.removeAll()
+            journals.values.forEach { $0.tracker.interrupt() }
             offlineStreaks.removeAll()
             offlineNotified.removeAll()
             allIdleSince = nil
@@ -681,7 +805,7 @@ final class GPUWatcher {
         }
         let hostsChanged = old.hosts.map(GPUWatcher.signature) != latest.hosts.map(GPUWatcher.signature)
         if hostsChanged {
-            // 只保留配置未变的机器状态，避免新阈值触发旧任务的结束通知。
+            // 调整判定条件只重置连续帧，保留同一 SSH 目标的实验起点和峰值。
             let unchanged = Set(latest.hosts.filter { host in
                 old.hosts.contains { GPUWatcher.signature($0) == GPUWatcher.signature(host) }
             }.map(\.ssh))
@@ -691,7 +815,13 @@ final class GPUWatcher {
             allIdleSince = nil
             slowMode = false
             statuses = latest.hosts.compactMap { host in
-                guard unchanged.contains(host.ssh), var status = statuses.first(where: { $0.host.ssh == host.ssh }) else { return nil }
+                guard var status = statuses.first(where: { $0.host.ssh == host.ssh }) else { return nil }
+                if !unchanged.contains(host.ssh) {
+                    journals[host.ssh]?.tracker.interrupt()
+                    status.load = .unknown
+                    status.cards = []
+                    status.processes = []
+                }
                 status.host = host
                 return status
             }
@@ -837,7 +967,8 @@ final class GPUWatcher {
                 if status.load == .failed {
                     status.detail = LocalizedMessage("GPU 数据不完整或卡号重复")
                 } else {
-                    status.processes = processes
+                    status.processes = cards.first?.uuid == nil ? processes :
+                        cards.flatMap { $0.workload(host).jobs }.sorted { $0.memoryMiB > $1.memoryMiB }
                 }
             case .offline(let reason):
                 status.load = .offline
@@ -852,19 +983,47 @@ final class GPUWatcher {
                 judge.reset()
             }
 
-            // 只在判定器确认空闲时结算一次。断线和不完整帧保留本轮记录，不更新峰值。
-            if status.load == .running && status.experiment == nil {
-                status.experiment = GPUExperiment(startedAt: now)
-            }
-            if status.load == .running || status.load == .unknown {
-                let used = status.memUsed ?? 0
-                status.experiment?.observe(memoryMiB: used, largest: status.processes.first)
-            } else if status.load == .idle, let experiment = status.experiment {
-                events.append(.experimentFinished(label: host.label, duration: now.timeIntervalSince(experiment.startedAt)))
-                if settings.archiveEnabled {
-                    experiment.archive(label: host.label, endedAt: now, directory: settings.archiveDirectory)
+            if status.cards.first?.uuid != nil || journals[host.ssh] != nil {
+                if let journalDirectory {
+                    let journal = journals[host.ssh] ?? TrainingJournal(directory: journalDirectory, target: host.ssh)
+                    journals[host.ssh] = journal
+                    if status.load == .failed || status.load == .offline {
+                        journal.tracker.interrupt()
+                    } else {
+                        if case .ok(_, _, true) = results[host.ssh] { journal.tracker.interrupt() }
+                        let notices = journal.tracker.observe(status.cards, host: host, now: now)
+                        journal.save()
+                        for notice in notices {
+                            events.append(.training(host.label, notice))
+                            if settings.archiveEnabled && notice.outcome != .stalled {
+                                notice.experiment.archive(label: host.label, endedAt: notice.end,
+                                    directory: settings.archiveDirectory, outcome: notice.summary)
+                            }
+                        }
+                    }
+                    let pending = journal.tracker.pendingCards
+                    for i in status.cards.indices {
+                        status.cards[i].confirmingRelease = pending.contains(status.cards[i].uuid ?? "")
+                    }
+                    status.experiment = journal.tracker.earliest
+                    if !pending.isEmpty && status.load == .idle { status.load = .unknown }
                 }
-                status.experiment = nil
+            } else {
+                // 只在判定器确认空闲时结算一次。断线和不完整帧保留本轮记录，不更新峰值。
+                if status.load == .running && status.experiment == nil {
+                    status.experiment = GPUExperiment(startedAt: now)
+                }
+                if status.load == .running || status.load == .unknown {
+                    let used = status.memUsed ?? 0
+                    status.experiment?.observe(memoryMiB: used, largest: status.processes.first)
+                } else if status.load == .idle, let experiment = status.experiment {
+                    events.append(.experimentFinished(label: host.label, duration: now.timeIntervalSince(experiment.startedAt)))
+                    if settings.archiveEnabled {
+                        experiment.archive(label: host.label, endedAt: now, directory: settings.archiveDirectory)
+                    }
+                    status.experiment = nil
+                }
+
             }
 
             // 离线通知：连续多轮才算，恢复时再报一次。
